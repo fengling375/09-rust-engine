@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use engine_render_sdk::CubeVertex;
+use engine_sdk::glam::{Mat4, Quat, Vec3};
 use serde_json::{Value, json};
+
+use crate::animation::{AnimationChannel, AnimationClip, ChannelValues, JointNode, SkeletonData};
 
 #[derive(Debug, Clone)]
 pub struct LoadedGlbMesh {
@@ -15,6 +18,14 @@ pub struct LoadedGlbMesh {
     pub base_color: [f32; 3],
     pub metallic: f32,
     pub roughness: f32,
+    pub is_skinned: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedRiggedGlb {
+    pub mesh: LoadedGlbMesh,
+    pub skeleton: Option<SkeletonData>,
+    pub clips: Vec<AnimationClip>,
 }
 
 struct AccessorSlice<'a> {
@@ -49,7 +60,11 @@ impl<'a> AccessorSlice<'a> {
     }
 
     fn read_u32(&self, index: usize) -> u32 {
-        let o = self.component_offset(index, 0);
+        self.read_u32_comp(index, 0)
+    }
+
+    fn read_u32_comp(&self, index: usize, component: usize) -> u32 {
+        let o = self.component_offset(index, component);
         match self.component_type {
             5121 => self.bin[o] as u32,
             5123 => u16::from_le_bytes([self.bin[o], self.bin[o + 1]]) as u32,
@@ -146,6 +161,7 @@ fn resolve_accessor<'a>(
         "VEC2" => 2,
         "VEC3" => 3,
         "VEC4" => 4,
+        "MAT4" => 16,
         _ => return Err(format!("{label}: unsupported accessor.type {acc_type}")),
     };
     let comp_size = match component_type {
@@ -247,6 +263,10 @@ fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 pub fn parse_glb_bytes(bytes: &[u8]) -> Result<LoadedGlbMesh, String> {
+    parse_rigged_glb_bytes(bytes).map(|r| r.mesh)
+}
+
+pub fn parse_rigged_glb_bytes(bytes: &[u8]) -> Result<LoadedRiggedGlb, String> {
     if bytes.len() < 12 {
         return Err("GLB header truncated (need 12 bytes)".to_string());
     }
@@ -509,6 +529,71 @@ pub fn parse_glb_bytes(bytes: &[u8]) -> Result<LoadedGlbMesh, String> {
             .collect(),
     };
 
+    let joint_indices_list: Vec<[u32; 4]> = match primitive
+        .get("attributes")
+        .and_then(|a| a.get("JOINTS_0"))
+        .and_then(Value::as_u64)
+    {
+        Some(idx) => {
+            let idx =
+                usize::try_from(idx).map_err(|_| "JOINTS_0 index out of range".to_string())?;
+            let slice = resolve_accessor(&root, bin, idx, &["VEC4"], &[5121, 5123], "JOINTS_0")?;
+            if slice.count != positions.len() {
+                return Err("JOINTS_0 count does not match POSITION count".to_string());
+            }
+            (0..slice.count)
+                .map(|i| {
+                    [
+                        slice.read_u32_comp(i, 0),
+                        slice.read_u32_comp(i, 1),
+                        slice.read_u32_comp(i, 2),
+                        slice.read_u32_comp(i, 3),
+                    ]
+                })
+                .collect()
+        }
+        None => vec![[0, 0, 0, 0]; positions.len()],
+    };
+
+    let has_skin_weights = primitive
+        .get("attributes")
+        .and_then(|a| a.get("WEIGHTS_0"))
+        .is_some();
+    let joint_weights_list: Vec<[f32; 4]> = match primitive
+        .get("attributes")
+        .and_then(|a| a.get("WEIGHTS_0"))
+        .and_then(Value::as_u64)
+    {
+        Some(idx) => {
+            let idx =
+                usize::try_from(idx).map_err(|_| "WEIGHTS_0 index out of range".to_string())?;
+            let slice = resolve_accessor(&root, bin, idx, &["VEC4"], &[5126], "WEIGHTS_0")?;
+            if slice.count != positions.len() {
+                return Err("WEIGHTS_0 count does not match POSITION count".to_string());
+            }
+            let mut out = Vec::with_capacity(slice.count);
+            for i in 0..slice.count {
+                let mut w = [
+                    slice.read_f32(i, 0).max(0.0),
+                    slice.read_f32(i, 1).max(0.0),
+                    slice.read_f32(i, 2).max(0.0),
+                    slice.read_f32(i, 3).max(0.0),
+                ];
+                let sum = w[0] + w[1] + w[2] + w[3];
+                if sum > 1e-6 && sum.is_finite() {
+                    for c in &mut w {
+                        *c /= sum;
+                    }
+                } else {
+                    w = [1.0, 0.0, 0.0, 0.0];
+                }
+                out.push(w);
+            }
+            out
+        }
+        None => vec![[1.0, 0.0, 0.0, 0.0]; positions.len()],
+    };
+
     let vertices: Vec<CubeVertex> = positions
         .iter()
         .enumerate()
@@ -517,6 +602,8 @@ pub fn parse_glb_bytes(bytes: &[u8]) -> Result<LoadedGlbMesh, String> {
             normal: normals[i],
             color: colors[i],
             uv: uvs[i],
+            joint_indices: joint_indices_list[i],
+            joint_weights: joint_weights_list[i],
         })
         .collect();
 
@@ -550,20 +637,294 @@ pub fn parse_glb_bytes(bytes: &[u8]) -> Result<LoadedGlbMesh, String> {
     let metallic = metallic_f.clamp(0.0, 1.0) as f32;
     let roughness = roughness_f.clamp(0.045, 1.0) as f32;
 
-    Ok(LoadedGlbMesh {
-        name,
-        vertices,
-        indices,
-        base_color,
-        metallic,
-        roughness,
+    let (skeleton, node_to_joint) = parse_skeleton(&root, bin)?;
+    let clips = if skeleton.is_some() {
+        parse_animations(&root, bin, &node_to_joint)?
+    } else {
+        Vec::new()
+    };
+    let is_skinned = has_skin_weights && skeleton.is_some();
+
+    Ok(LoadedRiggedGlb {
+        mesh: LoadedGlbMesh {
+            name,
+            vertices,
+            indices,
+            base_color,
+            metallic,
+            roughness,
+            is_skinned,
+        },
+        skeleton,
+        clips,
     })
+}
+
+fn parse_skeleton(
+    root: &Value,
+    bin: &[u8],
+) -> Result<(Option<SkeletonData>, HashMap<usize, usize>), String> {
+    let Some(skin) = root
+        .get("skins")
+        .and_then(Value::as_array)
+        .and_then(|s| s.first())
+    else {
+        return Ok((None, HashMap::new()));
+    };
+    let joint_nodes: Vec<usize> = skin
+        .get("joints")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "skins[0].joints missing".to_string())?
+        .iter()
+        .map(|v| required_usize(Some(v), "skins[0].joints[]"))
+        .collect::<Result<Vec<_>, _>>()?;
+    if joint_nodes.is_empty() {
+        return Ok((None, HashMap::new()));
+    }
+
+    let mut node_to_joint = HashMap::new();
+    for (ji, &node_idx) in joint_nodes.iter().enumerate() {
+        node_to_joint.insert(node_idx, ji);
+    }
+
+    let nodes_arr = root
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "nodes[] missing for skinned GLB".to_string())?;
+
+    let mut parent_node: HashMap<usize, usize> = HashMap::new();
+    for (ni, node) in nodes_arr.iter().enumerate() {
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            for c in children {
+                if let Some(ci) = c.as_u64().and_then(|v| usize::try_from(v).ok()) {
+                    parent_node.insert(ci, ni);
+                }
+            }
+        }
+    }
+
+    let ibms: Vec<Mat4> = match skin.get("inverseBindMatrices").and_then(Value::as_u64) {
+        Some(acc_idx) => {
+            let acc_idx = usize::try_from(acc_idx)
+                .map_err(|_| "inverseBindMatrices index out of range".to_string())?;
+            let slice = resolve_accessor(
+                root,
+                bin,
+                acc_idx,
+                &["MAT4"],
+                &[5126],
+                "inverseBindMatrices",
+            )?;
+            if slice.count != joint_nodes.len() {
+                return Err("inverseBindMatrices count does not match joints count".to_string());
+            }
+            (0..slice.count)
+                .map(|i| {
+                    let mut cols = [0.0f32; 16];
+                    for (c, slot) in cols.iter_mut().enumerate() {
+                        *slot = slice.read_f32(i, c);
+                    }
+                    Mat4::from_cols_array(&cols)
+                })
+                .collect()
+        }
+        None => vec![Mat4::IDENTITY; joint_nodes.len()],
+    };
+
+    let mut joints = Vec::with_capacity(joint_nodes.len());
+    for (ji, &node_idx) in joint_nodes.iter().enumerate() {
+        let node = nodes_arr
+            .get(node_idx)
+            .ok_or_else(|| format!("joint node {node_idx} out of bounds"))?;
+        let name = node
+            .get("name")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("Joint_{ji}"));
+        let parent = parent_node
+            .get(&node_idx)
+            .and_then(|p_node| node_to_joint.get(p_node).copied());
+        let rest_translation = node
+            .get("translation")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() == 3)
+            .map(|a| {
+                Vec3::new(
+                    a[0].as_f64().unwrap_or(0.0) as f32,
+                    a[1].as_f64().unwrap_or(0.0) as f32,
+                    a[2].as_f64().unwrap_or(0.0) as f32,
+                )
+            })
+            .unwrap_or(Vec3::ZERO);
+        let rest_rotation = node
+            .get("rotation")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() == 4)
+            .map(|a| {
+                Quat::from_xyzw(
+                    a[0].as_f64().unwrap_or(0.0) as f32,
+                    a[1].as_f64().unwrap_or(0.0) as f32,
+                    a[2].as_f64().unwrap_or(0.0) as f32,
+                    a[3].as_f64().unwrap_or(1.0) as f32,
+                )
+                .normalize()
+            })
+            .unwrap_or(Quat::IDENTITY);
+        let rest_scale = node
+            .get("scale")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() == 3)
+            .map(|a| {
+                Vec3::new(
+                    a[0].as_f64().unwrap_or(1.0) as f32,
+                    a[1].as_f64().unwrap_or(1.0) as f32,
+                    a[2].as_f64().unwrap_or(1.0) as f32,
+                )
+            })
+            .unwrap_or(Vec3::ONE);
+        joints.push(JointNode {
+            name,
+            parent,
+            rest_translation,
+            rest_rotation,
+            rest_scale,
+            inverse_bind_matrix: ibms[ji],
+        });
+    }
+    Ok((Some(SkeletonData { joints }), node_to_joint))
+}
+
+fn parse_animations(
+    root: &Value,
+    bin: &[u8],
+    node_to_joint: &HashMap<usize, usize>,
+) -> Result<Vec<AnimationClip>, String> {
+    let Some(anims) = root.get("animations").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut clips = Vec::new();
+    for (ai, anim) in anims.iter().enumerate() {
+        let name = anim
+            .get("name")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("Clip_{ai}"));
+        let samplers = anim
+            .get("samplers")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("animation {name}: samplers missing"))?;
+        let channels_json = anim
+            .get("channels")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("animation {name}: channels missing"))?;
+
+        let mut channels = Vec::new();
+        let mut duration = 0.0f32;
+        for ch in channels_json {
+            let Some(target) = ch.get("target") else {
+                continue;
+            };
+            let Some(target_node) = target
+                .get("node")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+            else {
+                continue;
+            };
+            let Some(&joint_index) = node_to_joint.get(&target_node) else {
+                continue;
+            };
+            let Some(path) = target.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let sampler_idx = required_usize(ch.get("sampler"), "channel.sampler")?;
+            let sampler = samplers
+                .get(sampler_idx)
+                .ok_or_else(|| format!("animation {name}: sampler {sampler_idx} not found"))?;
+            let input_idx = required_usize(sampler.get("input"), "sampler.input")?;
+            let output_idx = required_usize(sampler.get("output"), "sampler.output")?;
+
+            let in_slice = resolve_accessor(root, bin, input_idx, &["SCALAR"], &[5126], "anim.input")?;
+            let mut timestamps = Vec::with_capacity(in_slice.count);
+            for i in 0..in_slice.count {
+                let t = in_slice.read_f32(i, 0);
+                if t.is_finite() {
+                    duration = duration.max(t);
+                    timestamps.push(t);
+                }
+            }
+
+            let values = match path {
+                "translation" => {
+                    let out_slice =
+                        resolve_accessor(root, bin, output_idx, &["VEC3"], &[5126], "anim.translation")?;
+                    let mut v = Vec::with_capacity(out_slice.count);
+                    for i in 0..out_slice.count {
+                        v.push(Vec3::new(
+                            out_slice.read_f32(i, 0),
+                            out_slice.read_f32(i, 1),
+                            out_slice.read_f32(i, 2),
+                        ));
+                    }
+                    ChannelValues::Translation(v)
+                }
+                "rotation" => {
+                    let out_slice =
+                        resolve_accessor(root, bin, output_idx, &["VEC4"], &[5126], "anim.rotation")?;
+                    let mut v = Vec::with_capacity(out_slice.count);
+                    for i in 0..out_slice.count {
+                        v.push(
+                            Quat::from_xyzw(
+                                out_slice.read_f32(i, 0),
+                                out_slice.read_f32(i, 1),
+                                out_slice.read_f32(i, 2),
+                                out_slice.read_f32(i, 3),
+                            )
+                            .normalize(),
+                        );
+                    }
+                    ChannelValues::Rotation(v)
+                }
+                "scale" => {
+                    let out_slice =
+                        resolve_accessor(root, bin, output_idx, &["VEC3"], &[5126], "anim.scale")?;
+                    let mut v = Vec::with_capacity(out_slice.count);
+                    for i in 0..out_slice.count {
+                        v.push(Vec3::new(
+                            out_slice.read_f32(i, 0),
+                            out_slice.read_f32(i, 1),
+                            out_slice.read_f32(i, 2),
+                        ));
+                    }
+                    ChannelValues::Scale(v)
+                }
+                _ => continue,
+            };
+            channels.push(AnimationChannel {
+                joint_index,
+                timestamps,
+                values,
+            });
+        }
+        clips.push(AnimationClip {
+            name,
+            duration: duration.max(0.01),
+            channels,
+        });
+    }
+    Ok(clips)
 }
 
 pub fn load_glb_file(path: &Path) -> Result<LoadedGlbMesh, String> {
     let bytes =
         std::fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     parse_glb_bytes(&bytes)
+}
+
+pub fn load_rigged_glb_file(path: &Path) -> Result<LoadedRiggedGlb, String> {
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    parse_rigged_glb_bytes(&bytes)
 }
 
 fn push_f32_le(out: &mut Vec<u8>, values: &[f32]) {
@@ -760,9 +1121,343 @@ pub fn build_icosphere_glb_bytes(subdivisions: u32) -> Vec<u8> {
     out
 }
 
+/// Generates a procedural 3-bone rigged articulated beacon pillar (`.glb` 2.0):
+/// - Hierarchy: `Root` (y=0.0) -> `MidJoint` (y=0.9) -> `TipJoint` (y=1.8)
+/// - 2 keyframe animation clips: `"IdleSway"` (gentle swaying) & `"WaveAction"` (energetic wave)
+pub fn build_rigged_beacon_glb_bytes() -> Vec<u8> {
+    let rings = 9usize; // y from 0.0 to 2.0 in 8 vertical segments
+    let segs = 12usize;
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut colors: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut joints: Vec<[u8; 4]> = Vec::new();
+    let mut weights: Vec<[f32; 4]> = Vec::new();
+
+    for r in 0..rings {
+        let t = r as f32 / (rings - 1) as f32; // 0.0 .. 1.0
+        let y = t * 2.0;
+        let radius = 0.28 * (1.0 - 0.35 * t);
+        let (j_idx, j_w) = if t < 0.45 {
+            let b = (t / 0.45).clamp(0.0, 1.0);
+            ([0u8, 1, 0, 0], [1.0 - b * 0.5, b * 0.5, 0.0, 0.0])
+        } else if t < 0.8 {
+            let b = ((t - 0.45) / 0.35).clamp(0.0, 1.0);
+            ([0u8, 1, 2, 0], [0.5 * (1.0 - b), 0.5, 0.5 * b, 0.0])
+        } else {
+            let b = ((t - 0.8) / 0.2).clamp(0.0, 1.0);
+            ([1u8, 2, 0, 0], [0.5 * (1.0 - b), 0.5 + 0.5 * b, 0.0, 0.0])
+        };
+        let col = [0.22 + 0.65 * t, 0.72 - 0.15 * t, 0.95 - 0.45 * t];
+        for s in 0..segs {
+            let angle = (s as f32 / segs as f32) * std::f32::consts::TAU;
+            let nx = angle.cos();
+            let nz = angle.sin();
+            positions.push([nx * radius, y, nz * radius]);
+            normals.push([nx, 0.0, nz]);
+            colors.push(col);
+            uvs.push([s as f32 / segs as f32, t]);
+            joints.push(j_idx);
+            weights.push(j_w);
+        }
+    }
+
+    let mut indices: Vec<u16> = Vec::new();
+    for r in 0..(rings - 1) {
+        let row0 = (r * segs) as u16;
+        let row1 = ((r + 1) * segs) as u16;
+        for s in 0..segs {
+            let s_next = ((s + 1) % segs) as u16;
+            let a = row0 + s as u16;
+            let b = row0 + s_next;
+            let c = row1 + s as u16;
+            let d = row1 + s_next;
+            indices.extend_from_slice(&[a, b, d, a, d, c]);
+        }
+    }
+
+    let mut min_pos = [f32::INFINITY; 3];
+    let mut max_pos = [f32::NEG_INFINITY; 3];
+    for p in &positions {
+        for k in 0..3 {
+            min_pos[k] = min_pos[k].min(p[k]);
+            max_pos[k] = max_pos[k].max(p[k]);
+        }
+    }
+
+    let mut bin: Vec<u8> = Vec::new();
+    let pad4 = |b: &mut Vec<u8>| {
+        while b.len() % 4 != 0 {
+            b.push(0);
+        }
+    };
+
+    // 0: POSITION
+    let pos_off = bin.len();
+    for p in &positions {
+        push_f32_le(&mut bin, p);
+    }
+    let pos_len = bin.len() - pos_off;
+    pad4(&mut bin);
+
+    // 1: NORMAL
+    let norm_off = bin.len();
+    for n in &normals {
+        push_f32_le(&mut bin, n);
+    }
+    let norm_len = bin.len() - norm_off;
+    pad4(&mut bin);
+
+    // 2: COLOR_0
+    let col_off = bin.len();
+    for c in &colors {
+        push_f32_le(&mut bin, c);
+    }
+    let col_len = bin.len() - col_off;
+    pad4(&mut bin);
+
+    // 3: TEXCOORD_0
+    let uv_off = bin.len();
+    for u in &uvs {
+        push_f32_le(&mut bin, u);
+    }
+    let uv_len = bin.len() - uv_off;
+    pad4(&mut bin);
+
+    // 4: JOINTS_0 (VEC4 u8)
+    let joints_off = bin.len();
+    for j in &joints {
+        bin.extend_from_slice(j);
+    }
+    let joints_len = bin.len() - joints_off;
+    pad4(&mut bin);
+
+    // 5: WEIGHTS_0 (VEC4 f32)
+    let weights_off = bin.len();
+    for w in &weights {
+        push_f32_le(&mut bin, w);
+    }
+    let weights_len = bin.len() - weights_off;
+    pad4(&mut bin);
+
+    // 6: INDICES (SCALAR u16)
+    let idx_off = bin.len();
+    for &i in &indices {
+        bin.extend_from_slice(&i.to_le_bytes());
+    }
+    let idx_len = bin.len() - idx_off;
+    pad4(&mut bin);
+
+    // 7: Inverse Bind Matrices (3 x MAT4 f32)
+    let ibm_off = bin.len();
+    let ibms = [
+        Mat4::IDENTITY,
+        Mat4::from_translation(Vec3::new(0.0, -0.9, 0.0)),
+        Mat4::from_translation(Vec3::new(0.0, -1.8, 0.0)),
+    ];
+    for m in &ibms {
+        push_f32_le(&mut bin, &m.to_cols_array());
+    }
+    let ibm_len = bin.len() - ibm_off;
+    pad4(&mut bin);
+
+    // 8: IdleSway timestamps (5 keyframes, 2.0s)
+    let idle_t_off = bin.len();
+    let idle_t = [0.0f32, 0.5, 1.0, 1.5, 2.0];
+    push_f32_le(&mut bin, &idle_t);
+    let idle_t_len = bin.len() - idle_t_off;
+    pad4(&mut bin);
+
+    // 9: IdleSway MidJoint rotations (VEC4 quat)
+    let idle_mid_off = bin.len();
+    for &ang in &[0.0f32, 0.22, 0.0, -0.22, 0.0] {
+        let q = Quat::from_rotation_z(ang);
+        push_f32_le(&mut bin, &[q.x, q.y, q.z, q.w]);
+    }
+    let idle_mid_len = bin.len() - idle_mid_off;
+    pad4(&mut bin);
+
+    // 10: IdleSway TipJoint rotations (VEC4 quat)
+    let idle_tip_off = bin.len();
+    for &ang in &[0.0f32, 0.30, 0.0, -0.30, 0.0] {
+        let q = Quat::from_rotation_x(ang);
+        push_f32_le(&mut bin, &[q.x, q.y, q.z, q.w]);
+    }
+    let idle_tip_len = bin.len() - idle_tip_off;
+    pad4(&mut bin);
+
+    // 11: WaveAction timestamps (5 keyframes, 1.0s)
+    let wave_t_off = bin.len();
+    let wave_t = [0.0f32, 0.25, 0.5, 0.75, 1.0];
+    push_f32_le(&mut bin, &wave_t);
+    let wave_t_len = bin.len() - wave_t_off;
+    pad4(&mut bin);
+
+    // 12: WaveAction MidJoint rotations
+    let wave_mid_off = bin.len();
+    for &ang in &[0.0f32, 0.55, 0.0, -0.55, 0.0] {
+        let q = Quat::from_rotation_z(ang);
+        push_f32_le(&mut bin, &[q.x, q.y, q.z, q.w]);
+    }
+    let wave_mid_len = bin.len() - wave_mid_off;
+    pad4(&mut bin);
+
+    // 13: WaveAction TipJoint rotations
+    let wave_tip_off = bin.len();
+    for &ang in &[0.0f32, 0.85, 0.0, -0.85, 0.0] {
+        let q = Quat::from_rotation_z(ang);
+        push_f32_le(&mut bin, &[q.x, q.y, q.z, q.w]);
+    }
+    let wave_tip_len = bin.len() - wave_tip_off;
+    pad4(&mut bin);
+
+    let vcount = positions.len();
+    let icount = indices.len();
+    let doc = json!({
+        "asset": { "version": "2.0" },
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": pos_off, "byteLength": pos_len, "target": 34962 },
+            { "buffer": 0, "byteOffset": norm_off, "byteLength": norm_len, "target": 34962 },
+            { "buffer": 0, "byteOffset": col_off, "byteLength": col_len, "target": 34962 },
+            { "buffer": 0, "byteOffset": uv_off, "byteLength": uv_len, "target": 34962 },
+            { "buffer": 0, "byteOffset": joints_off, "byteLength": joints_len, "target": 34962 },
+            { "buffer": 0, "byteOffset": weights_off, "byteLength": weights_len, "target": 34962 },
+            { "buffer": 0, "byteOffset": idx_off, "byteLength": idx_len, "target": 34963 },
+            { "buffer": 0, "byteOffset": ibm_off, "byteLength": ibm_len },
+            { "buffer": 0, "byteOffset": idle_t_off, "byteLength": idle_t_len },
+            { "buffer": 0, "byteOffset": idle_mid_off, "byteLength": idle_mid_len },
+            { "buffer": 0, "byteOffset": idle_tip_off, "byteLength": idle_tip_len },
+            { "buffer": 0, "byteOffset": wave_t_off, "byteLength": wave_t_len },
+            { "buffer": 0, "byteOffset": wave_mid_off, "byteLength": wave_mid_len },
+            { "buffer": 0, "byteOffset": wave_tip_off, "byteLength": wave_tip_len }
+        ],
+        "accessors": [
+            { "bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": vcount, "type": "VEC3", "min": min_pos, "max": max_pos },
+            { "bufferView": 1, "byteOffset": 0, "componentType": 5126, "count": vcount, "type": "VEC3" },
+            { "bufferView": 2, "byteOffset": 0, "componentType": 5126, "count": vcount, "type": "VEC3" },
+            { "bufferView": 3, "byteOffset": 0, "componentType": 5126, "count": vcount, "type": "VEC2" },
+            { "bufferView": 4, "byteOffset": 0, "componentType": 5121, "count": vcount, "type": "VEC4" },
+            { "bufferView": 5, "byteOffset": 0, "componentType": 5126, "count": vcount, "type": "VEC4" },
+            { "bufferView": 6, "byteOffset": 0, "componentType": 5123, "count": icount, "type": "SCALAR" },
+            { "bufferView": 7, "byteOffset": 0, "componentType": 5126, "count": 3, "type": "MAT4" },
+            { "bufferView": 8, "byteOffset": 0, "componentType": 5126, "count": 5, "type": "SCALAR" },
+            { "bufferView": 9, "byteOffset": 0, "componentType": 5126, "count": 5, "type": "VEC4" },
+            { "bufferView": 10, "byteOffset": 0, "componentType": 5126, "count": 5, "type": "VEC4" },
+            { "bufferView": 11, "byteOffset": 0, "componentType": 5126, "count": 5, "type": "SCALAR" },
+            { "bufferView": 12, "byteOffset": 0, "componentType": 5126, "count": 5, "type": "VEC4" },
+            { "bufferView": 13, "byteOffset": 0, "componentType": 5126, "count": 5, "type": "VEC4" }
+        ],
+        "nodes": [
+            { "name": "Root", "translation": [0.0, 0.0, 0.0], "children": [1] },
+            { "name": "MidJoint", "translation": [0.0, 0.9, 0.0], "children": [2] },
+            { "name": "TipJoint", "translation": [0.0, 0.9, 0.0] },
+            { "name": "RiggedBeaconMesh", "mesh": 0, "skin": 0 }
+        ],
+        "skins": [{
+            "name": "BeaconRig",
+            "joints": [0, 1, 2],
+            "inverseBindMatrices": 7
+        }],
+        "animations": [
+            {
+                "name": "IdleSway",
+                "samplers": [
+                    { "input": 8, "interpolation": "LINEAR", "output": 9 },
+                    { "input": 8, "interpolation": "LINEAR", "output": 10 }
+                ],
+                "channels": [
+                    { "sampler": 0, "target": { "node": 1, "path": "rotation" } },
+                    { "sampler": 1, "target": { "node": 2, "path": "rotation" } }
+                ]
+            },
+            {
+                "name": "WaveAction",
+                "samplers": [
+                    { "input": 11, "interpolation": "LINEAR", "output": 12 },
+                    { "input": 11, "interpolation": "LINEAR", "output": 13 }
+                ],
+                "channels": [
+                    { "sampler": 0, "target": { "node": 1, "path": "rotation" } },
+                    { "sampler": 1, "target": { "node": 2, "path": "rotation" } }
+                ]
+            }
+        ],
+        "materials": [{
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.85, 0.92, 1.0, 1.0],
+                "metallicFactor": 0.45,
+                "roughnessFactor": 0.28
+            }
+        }],
+        "meshes": [{
+            "name": "RiggedBeacon",
+            "primitives": [{
+                "attributes": {
+                    "POSITION": 0,
+                    "NORMAL": 1,
+                    "COLOR_0": 2,
+                    "TEXCOORD_0": 3,
+                    "JOINTS_0": 4,
+                    "WEIGHTS_0": 5
+                },
+                "indices": 6,
+                "material": 0
+            }]
+        }]
+    });
+
+    let mut json_bytes = serde_json::to_vec(&doc).expect("serialize rigged glTF JSON");
+    while json_bytes.len() % 4 != 0 {
+        json_bytes.push(b' ');
+    }
+    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total_len as u32).to_le_bytes());
+    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    out.extend_from_slice(&json_bytes);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+    out.extend_from_slice(&bin);
+    out
+}
+
+pub fn write_procedural_rigged_glb(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+    }
+    let bytes = build_rigged_beacon_glb_bytes();
+    std::fs::write(path, bytes).map_err(|e| format!("failed to write {}: {e}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roundtrip_rigged_beacon_glb() {
+        let bytes = build_rigged_beacon_glb_bytes();
+        let rigged = parse_rigged_glb_bytes(&bytes).expect("rigged beacon GLB should parse");
+        assert_eq!(rigged.mesh.name, "RiggedBeacon");
+        assert!(rigged.mesh.is_skinned);
+        let skel = rigged.skeleton.expect("skeleton should be present");
+        assert_eq!(skel.joints.len(), 3);
+        assert_eq!(skel.joints[0].name, "Root");
+        assert_eq!(skel.joints[0].parent, None);
+        assert_eq!(skel.joints[1].parent, Some(0));
+        assert_eq!(skel.joints[2].parent, Some(1));
+        assert_eq!(rigged.clips.len(), 2);
+        assert_eq!(rigged.clips[0].name, "IdleSway");
+        assert_eq!(rigged.clips[1].name, "WaveAction");
+        for v in &rigged.mesh.vertices {
+            let wsum: f32 = v.joint_weights.iter().sum();
+            assert!((wsum - 1.0).abs() < 1e-4, "weights must sum to 1, got {wsum}");
+        }
+    }
 
     #[test]
     fn roundtrip_subdivided_icosphere() {

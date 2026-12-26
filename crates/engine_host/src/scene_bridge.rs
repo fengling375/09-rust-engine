@@ -11,7 +11,8 @@ use engine_sdk::bevy_reflect::{PartialReflect, ReflectMut, ReflectRef, TypeRegis
 use engine_sdk::glam::{EulerRot, Quat, Vec3};
 use engine_sdk::{
     AudioEmitter3D, Entity, MaterialPbr, MeshRendererInfo, NameLabel, ParentEntity, PointLight3D,
-    ReflectComponent, RigidBody3D, Transform3D, World, register_core_sdk_types, ron,
+    ReflectComponent, RigidBody3D, SkeletalAnimator, Transform3D, World, register_core_sdk_types,
+    ron,
 };
 
 use crate::picking::{camera_ray_from_uv, intersect_ray_obb};
@@ -149,6 +150,12 @@ impl SceneBridge {
                 }
                 "ParentEntity"
             }
+            "SkeletalAnimator" => {
+                if world.get::<SkeletalAnimator>(entity).is_none() {
+                    world.entity_mut(entity).insert(SkeletalAnimator::default());
+                }
+                "SkeletalAnimator"
+            }
             other => return Err(format!("unsupported component kind: {other}")),
         };
         self.push_log(format!("Added component {canonical}"));
@@ -188,6 +195,10 @@ impl SceneBridge {
             "ParentEntity" => {
                 world.entity_mut(entity).remove::<ParentEntity>();
                 "ParentEntity"
+            }
+            "SkeletalAnimator" => {
+                world.entity_mut(entity).remove::<SkeletalAnimator>();
+                "SkeletalAnimator"
             }
             other => return Err(format!("unsupported removable component kind: {other}")),
         };

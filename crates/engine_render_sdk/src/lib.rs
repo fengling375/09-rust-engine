@@ -50,15 +50,36 @@ pub struct CubeVertex {
     pub normal: [f32; 3],
     pub color: [f32; 3],
     pub uv: [f32; 2],
+    pub joint_indices: [u32; 4],
+    pub joint_weights: [f32; 4],
 }
 
 impl CubeVertex {
-    pub const ATTRIBS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    pub const ATTRIBS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
         0 => Float32x3,
         1 => Float32x3,
         2 => Float32x3,
         3 => Float32x2,
+        4 => Uint32x4,
+        5 => Float32x4,
     ];
+
+    #[inline]
+    pub const fn new_static(
+        pos: [f32; 3],
+        normal: [f32; 3],
+        color: [f32; 3],
+        uv: [f32; 2],
+    ) -> Self {
+        Self {
+            pos,
+            normal,
+            color,
+            uv,
+            joint_indices: [0, 0, 0, 0],
+            joint_weights: [1.0, 0.0, 0.0, 0.0],
+        }
+    }
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
@@ -71,9 +92,10 @@ impl CubeVertex {
 
 pub const SHADOW_MAP_SIZE: u32 = 2048;
 pub const CSM_CASCADES: usize = 3;
+pub const MAX_SKIN_JOINTS: usize = 64;
 const STUDIO_TEX_SIZE: u32 = 256;
 
-/// Metadata for an uploaded static mesh stored inside Host's persistent `GpuResourcePool`.
+/// Metadata for an uploaded static or skinned mesh stored inside Host's persistent `GpuResourcePool`.
 #[derive(Debug, Clone, Copy)]
 pub struct GpuMeshRecord {
     pub vb: GpuBufferKey,
@@ -83,6 +105,7 @@ pub struct GpuMeshRecord {
     pub base_color: [f32; 3],
     pub metallic: f32,
     pub roughness: f32,
+    pub is_skinned: bool,
 }
 
 /// Persistent GPU VRAM pool owned by `L0 engine_host`.
@@ -418,6 +441,56 @@ impl GpuResourcePool {
         metallic: f32,
         roughness: f32,
     ) -> u32 {
+        self.insert_mesh_buffers_inner(
+            device,
+            label,
+            vertices,
+            indices,
+            base_color,
+            metallic,
+            roughness,
+            false,
+        )
+    }
+
+    /// Uploads a skinned mesh into the existing Host `SlotMap` pool WITHOUT incrementing `creation_count`.
+    /// Returns a 1-based mesh handle (`0` means no mesh).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_skinned_mesh_buffers(
+        &mut self,
+        device: &wgpu::Device,
+        label: &str,
+        vertices: &[CubeVertex],
+        indices: &[u32],
+        base_color: [f32; 3],
+        metallic: f32,
+        roughness: f32,
+    ) -> u32 {
+        self.insert_mesh_buffers_inner(
+            device,
+            label,
+            vertices,
+            indices,
+            base_color,
+            metallic,
+            roughness,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_mesh_buffers_inner(
+        &mut self,
+        device: &wgpu::Device,
+        label: &str,
+        vertices: &[CubeVertex],
+        indices: &[u32],
+        base_color: [f32; 3],
+        metallic: f32,
+        roughness: f32,
+        is_skinned: bool,
+    ) -> u32 {
         let vb_label = format!("{label}_vb");
         let ib_label = format!("{label}_ib");
         let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -442,6 +515,7 @@ impl GpuResourcePool {
             base_color,
             metallic,
             roughness,
+            is_skinned,
         });
         self.meshes.len() as u32
     }
@@ -822,6 +896,7 @@ pub struct RenderFrameContext<'a> {
     pub scene_params: SceneRenderParams,
     pub dynamic_instances: &'a [DynamicRenderInstance],
     pub point_lights: &'a [PointLightData],
+    pub skin_matrices: &'a [[[f32; 4]; 4]],
     pub tick: u64,
     pub elapsed_secs: f32,
 }
@@ -888,12 +963,12 @@ fn build_lit_cube_mesh() -> (Vec<CubeVertex>, Vec<u16>) {
     for (face_idx, (normal, corners, color)) in faces.iter().enumerate() {
         let base = (face_idx * 4) as u16;
         for (corner_idx, pos) in corners.iter().enumerate() {
-            vertices.push(CubeVertex {
-                pos: *pos,
-                normal: *normal,
-                color: *color,
-                uv: face_uvs[corner_idx],
-            });
+            vertices.push(CubeVertex::new_static(
+                *pos,
+                *normal,
+                *color,
+                face_uvs[corner_idx],
+            ));
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
@@ -906,30 +981,10 @@ fn build_ground_plane_mesh() -> (Vec<CubeVertex>, Vec<u16>) {
     let normal = [0.0, 1.0, 0.0];
     let color = [0.85, 0.87, 0.90];
     let vertices = vec![
-        CubeVertex {
-            pos: [-extent, y, extent],
-            normal,
-            color,
-            uv: [0.0, 1.0],
-        },
-        CubeVertex {
-            pos: [extent, y, extent],
-            normal,
-            color,
-            uv: [1.0, 1.0],
-        },
-        CubeVertex {
-            pos: [extent, y, -extent],
-            normal,
-            color,
-            uv: [1.0, 0.0],
-        },
-        CubeVertex {
-            pos: [-extent, y, -extent],
-            normal,
-            color,
-            uv: [0.0, 0.0],
-        },
+        CubeVertex::new_static([-extent, y, extent], normal, color, [0.0, 1.0]),
+        CubeVertex::new_static([extent, y, extent], normal, color, [1.0, 1.0]),
+        CubeVertex::new_static([extent, y, -extent], normal, color, [1.0, 0.0]),
+        CubeVertex::new_static([-extent, y, -extent], normal, color, [0.0, 0.0]),
     ];
     let indices = vec![0, 1, 2, 0, 2, 3];
     (vertices, indices)
@@ -1111,18 +1166,8 @@ fn build_floor_grid_lines() -> Vec<CubeVertex> {
         } else {
             [0.14, 0.15, 0.18]
         };
-        verts.push(CubeVertex {
-            pos: [-extent, 0.0, coord],
-            normal,
-            color: x_line_color,
-            uv: [0.0, 0.0],
-        });
-        verts.push(CubeVertex {
-            pos: [extent, 0.0, coord],
-            normal,
-            color: x_line_color,
-            uv: [0.0, 0.0],
-        });
+        verts.push(CubeVertex::new_static([-extent, 0.0, coord], normal, x_line_color, [0.0, 0.0]));
+        verts.push(CubeVertex::new_static([extent, 0.0, coord], normal, x_line_color, [0.0, 0.0]));
 
         // Line parallel to Z axis at x = coord (center X=0 line is the Z axis -> muted steel-blue)
         let z_line_color = if is_center {
@@ -1132,18 +1177,8 @@ fn build_floor_grid_lines() -> Vec<CubeVertex> {
         } else {
             [0.14, 0.15, 0.18]
         };
-        verts.push(CubeVertex {
-            pos: [coord, 0.0, -extent],
-            normal,
-            color: z_line_color,
-            uv: [0.0, 0.0],
-        });
-        verts.push(CubeVertex {
-            pos: [coord, 0.0, extent],
-            normal,
-            color: z_line_color,
-            uv: [0.0, 0.0],
-        });
+        verts.push(CubeVertex::new_static([coord, 0.0, -extent], normal, z_line_color, [0.0, 0.0]));
+        verts.push(CubeVertex::new_static([coord, 0.0, extent], normal, z_line_color, [0.0, 0.0]));
     }
 
     verts
@@ -1156,11 +1191,11 @@ fn build_gizmo_axis_lines() -> Vec<CubeVertex> {
     let green = [0.28, 0.92, 0.40];
     let blue = [0.28, 0.60, 0.98];
     vec![
-        CubeVertex { pos: [0.0, 0.0, 0.0], normal, color: red, uv: [0.0, 0.0] },
-        CubeVertex { pos: [len, 0.0, 0.0], normal, color: red, uv: [0.0, 0.0] },
-        CubeVertex { pos: [0.0, 0.0, 0.0], normal, color: green, uv: [0.0, 0.0] },
-        CubeVertex { pos: [0.0, len, 0.0], normal, color: green, uv: [0.0, 0.0] },
-        CubeVertex { pos: [0.0, 0.0, 0.0], normal, color: blue, uv: [0.0, 0.0] },
-        CubeVertex { pos: [0.0, 0.0, len], normal, color: blue, uv: [0.0, 0.0] },
+        CubeVertex::new_static([0.0, 0.0, 0.0], normal, red, [0.0, 0.0]),
+        CubeVertex::new_static([len, 0.0, 0.0], normal, red, [0.0, 0.0]),
+        CubeVertex::new_static([0.0, 0.0, 0.0], normal, green, [0.0, 0.0]),
+        CubeVertex::new_static([0.0, len, 0.0], normal, green, [0.0, 0.0]),
+        CubeVertex::new_static([0.0, 0.0, 0.0], normal, blue, [0.0, 0.0]),
+        CubeVertex::new_static([0.0, 0.0, len], normal, blue, [0.0, 0.0]),
     ]
 }

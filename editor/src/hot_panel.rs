@@ -56,6 +56,7 @@ fn render_inspector_panel_inner(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) 
         scroll = scroll.child(render_add_component_strip(selected_bits, tx));
     }
     scroll = scroll.child(render_post_process_section(snap, tx));
+    scroll = scroll.child(render_animation_section(snap, tx));
 
     div()
         .w(px(296.0))
@@ -562,12 +563,13 @@ fn is_removable_component(short_name: &str) -> bool {
 }
 
 fn render_add_component_strip(entity_bits: u64, tx: &Sender<EditorRequest>) -> AnyElement {
-    const ADDABLE: [(&str, &str); 5] = [
+    const ADDABLE: [(&str, &str); 6] = [
         ("+Mat", "MaterialPbr"),
         ("+Light", "PointLight3D"),
         ("+Phys", "RigidBody3D"),
         ("+Audio", "AudioEmitter3D"),
         ("+Parent", "ParentEntity"),
+        ("+Anim", "SkeletalAnimator"),
     ];
     let mut row = div().flex().flex_wrap().gap(px(4.0));
     for (idx, (label, kind)) in ADDABLE.iter().enumerate() {
@@ -912,6 +914,149 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                                 .child(if fxaa_on { "ON" } else { "OFF" }),
                         )
                 }),
+        )
+        .into_any_element()
+}
+
+fn render_animation_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -> AnyElement {
+    let t = &snap.telemetry;
+    let joints = t.anim_joints;
+    let active_clip = if t.active_anim_clip.is_empty() {
+        "none"
+    } else {
+        t.active_anim_clip.as_str()
+    };
+    let playing = t.anim_playing;
+    let tx_toggle = tx.clone();
+    let next_playing = !playing;
+    let mut clips_row = div().flex().flex_wrap().gap(px(4.0));
+    for (idx, clip) in t.anim_clips.iter().enumerate() {
+        let tx_clip = tx.clone();
+        let clip_name = clip.clone();
+        let is_active = clip == active_clip;
+        clips_row = clips_row.child(
+            div()
+                .id(SharedString::from(format!("anim_clip_{idx}")))
+                .px(px(6.0))
+                .h(px(18.0))
+                .flex()
+                .items_center()
+                .rounded(px(3.0))
+                .bg(rgb(if is_active {
+                    theme::ACCENT_TINT_BG
+                } else {
+                    theme::BG_INPUT
+                }))
+                .border_1()
+                .border_color(rgb(if is_active {
+                    theme::ACCENT_STEEL
+                } else {
+                    theme::BORDER_HAIRLINE
+                }))
+                .font_family(theme::MONO_FONT)
+                .text_size(px(9.0))
+                .text_color(rgb(if is_active {
+                    theme::ACCENT_STEEL
+                } else {
+                    theme::TEXT_MUTED
+                }))
+                .cursor_pointer()
+                .on_click(move |_, _, _| {
+                    let _ = tx_clip.send(EditorRequest::PlayAnimation {
+                        clip: clip_name.clone(),
+                        blend_secs: 0.25,
+                    });
+                })
+                .child(clip.clone()),
+        );
+    }
+    div()
+        .border_b_1()
+        .border_color(rgb(theme::BORDER_HAIRLINE))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(24.0))
+                .px(px(8.0))
+                .bg(rgb(theme::BG_HOVER))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("ANIMATION"),
+                )
+                .child(
+                    div()
+                        .font_family(theme::MONO_FONT)
+                        .text_size(px(9.0))
+                        .text_color(rgb(if joints > 0 {
+                            theme::ACCENT_STEEL
+                        } else {
+                            theme::TEXT_DIM
+                        }))
+                        .child(format!("{joints} JOINTS")),
+                ),
+        )
+        .child(
+            div()
+                .px(px(8.0))
+                .py(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .h(px(20.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child(format!("clip: {active_clip}")),
+                        )
+                        .child(
+                            div()
+                                .id("btn_anim_play_toggle")
+                                .px(px(8.0))
+                                .h(px(18.0))
+                                .flex()
+                                .items_center()
+                                .rounded(px(3.0))
+                                .bg(rgb(if playing {
+                                    theme::ACCENT_TINT_BG
+                                } else {
+                                    theme::BG_INPUT
+                                }))
+                                .border_1()
+                                .border_color(rgb(if playing {
+                                    theme::ACCENT_STEEL
+                                } else {
+                                    theme::BORDER_HAIRLINE
+                                }))
+                                .font_family(theme::MONO_FONT)
+                                .text_size(px(9.0))
+                                .text_color(rgb(if playing {
+                                    theme::ACCENT_STEEL
+                                } else {
+                                    theme::TEXT_MUTED
+                                }))
+                                .cursor_pointer()
+                                .on_click(move |_, _, _| {
+                                    let _ = tx_toggle.send(EditorRequest::SetAnimPlaying {
+                                        playing: next_playing,
+                                    });
+                                })
+                                .child(if playing { "PLAYING" } else { "PAUSED" }),
+                        ),
+                )
+                .child(clips_row),
         )
         .into_any_element()
 }

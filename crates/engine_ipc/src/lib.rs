@@ -72,6 +72,14 @@ pub struct EngineTelemetry {
     pub ibl_intensity: f32,
     #[serde(default)]
     pub hdr_env_loaded: bool,
+    #[serde(default)]
+    pub active_anim_clip: String,
+    #[serde(default)]
+    pub anim_playing: bool,
+    #[serde(default)]
+    pub anim_joints: u32,
+    #[serde(default)]
+    pub anim_clips: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -237,6 +245,19 @@ pub enum EditorRequest {
     },
     LoadHdrEnv {
         path: String,
+    },
+    LoadRiggedGlb {
+        path: String,
+    },
+    PlayAnimation {
+        clip: String,
+        blend_secs: f32,
+    },
+    SetAnimPlaying {
+        playing: bool,
+    },
+    SetAnimSpeed {
+        speed: f32,
     },
 }
 

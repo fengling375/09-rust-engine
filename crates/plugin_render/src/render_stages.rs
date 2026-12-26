@@ -6,12 +6,14 @@ use engine_render_sdk::glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
 use engine_render_sdk::wgpu;
 use engine_render_sdk::{
     CSM_CASCADES, CameraState, CubeVertex, GpuBufferKey, GpuResourcePool, MAX_POINT_LIGHTS,
-    PointLightData, RENDER_DEPTH_FORMAT, RenderFrameContext, SceneRenderParams, SHADOW_MAP_SIZE,
+    MAX_SKIN_JOINTS, PointLightData, RENDER_DEPTH_FORMAT, RenderFrameContext, SceneRenderParams,
+    SHADOW_MAP_SIZE,
 };
 
 pub const HDR_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FRAME_UNIFORM_BYTES: u64 = std::mem::size_of::<FrameUniforms>() as u64;
 const SHADOW_FRAME_UNIFORM_BYTES: u64 = std::mem::size_of::<ShadowFrameUniforms>() as u64;
+const SKIN_UNIFORM_BYTES: u64 = std::mem::size_of::<SkinUniforms>() as u64;
 const DRAW_UNIFORM_BYTES: u64 = std::mem::size_of::<DrawUniforms>() as u64;
 const GRID_UNIFORM_BYTES: u64 = std::mem::size_of::<GridUniforms>() as u64;
 const SKYBOX_UNIFORM_BYTES: u64 = std::mem::size_of::<SkyboxUniforms>() as u64;
@@ -143,11 +145,18 @@ struct FrameUniforms {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct SkinUniforms {
+    joint_matrices: [[[f32; 4]; 4]; MAX_SKIN_JOINTS],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct DrawUniforms {
     model: [[f32; 4]; 4],
     normal_model: [[f32; 4]; 4],
     base_color_metallic: [f32; 4],
     roughness_ao_tex: [f32; 4],
+    skin_params: [f32; 4],
 }
 
 #[repr(C)]
@@ -220,6 +229,7 @@ pub struct ExtractedDrawItem {
     pub tex_blend: f32,
     pub uv_scale: f32,
     pub cast_shadows: bool,
+    pub is_skinned: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -319,6 +329,7 @@ pub struct RenderResources {
     pub fxaa_pipeline: wgpu::RenderPipeline,
     shadow_frame_uniform_buffers: [wgpu::Buffer; CSM_CASCADES],
     shadow_frame_bind_groups: [wgpu::BindGroup; CSM_CASCADES],
+    skin_uniform_buffer: wgpu::Buffer,
     frame_bgl: wgpu::BindGroupLayout,
     frame_uniform_buffer: wgpu::Buffer,
     frame_bind_group: Option<wgpu::BindGroup>,
@@ -362,7 +373,10 @@ impl RenderResources {
 
         let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow_frame_bgl"),
-            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX)],
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX),
+                uniform_entry(1, wgpu::ShaderStages::VERTEX),
+            ],
         });
         let grid_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("pbr_grid_bgl"),
@@ -430,6 +444,7 @@ impl RenderResources {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                uniform_entry(8, wgpu::ShaderStages::VERTEX),
             ],
         });
         let draw_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -437,6 +452,12 @@ impl RenderResources {
             entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
         });
 
+        let skin_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pbr_skin_palette_uniforms"),
+            size: SKIN_UNIFORM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let shadow_frame_uniform_buffers: [wgpu::Buffer; CSM_CASCADES] = std::array::from_fn(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow_csm_cascade_uniforms"),
@@ -449,10 +470,16 @@ impl RenderResources {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shadow_csm_cascade_bg"),
                 layout: &shadow_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: shadow_frame_uniform_buffers[i].as_entire_binding(),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: shadow_frame_uniform_buffers[i].as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: skin_uniform_buffer.as_entire_binding(),
+                    },
+                ],
             })
         });
 
@@ -900,6 +927,7 @@ impl RenderResources {
             fxaa_pipeline,
             shadow_frame_uniform_buffers,
             shadow_frame_bind_groups,
+            skin_uniform_buffer,
             frame_bgl,
             frame_uniform_buffer,
             frame_bind_group: None,
@@ -1073,6 +1101,10 @@ impl RenderResources {
                     binding: 7,
                     resource: wgpu::BindingResource::Sampler(pool.env_hdr_sampler()),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: self.skin_uniform_buffer.as_entire_binding(),
+                },
             ],
         });
         let sky_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1233,6 +1265,7 @@ pub fn extract_scene(input: &SceneExtractInput<'_>, elapsed_secs: f32) -> Extrac
             tex_blend: 0.28,
             uv_scale: 8.0,
             cast_shadows: false,
+            is_skinned: false,
         });
     }
 
@@ -1269,6 +1302,7 @@ pub fn extract_scene(input: &SceneExtractInput<'_>, elapsed_secs: f32) -> Extrac
             tex_blend: 0.16,
             uv_scale: 2.0,
             cast_shadows: true,
+            is_skinned: false,
         });
     }
 
@@ -1310,10 +1344,27 @@ pub fn prepare_frame(
     queue: &wgpu::Queue,
     scene: &ExtractedScene,
     pool: &GpuResourcePool,
+    skin_matrices: &[[[f32; 4]; 4]],
     resources: &mut RenderResources,
 ) -> PreparedFrame {
     resources.ensure_frame_bind_group(device, pool);
     resources.ensure_draw_slots(device, scene.items.len());
+
+    let mut skin_uniforms = SkinUniforms {
+        joint_matrices: [Mat4::IDENTITY.to_cols_array_2d(); MAX_SKIN_JOINTS],
+    };
+    for (dst, src) in skin_uniforms
+        .joint_matrices
+        .iter_mut()
+        .zip(skin_matrices.iter().take(MAX_SKIN_JOINTS))
+    {
+        *dst = *src;
+    }
+    queue.write_buffer(
+        &resources.skin_uniform_buffer,
+        0,
+        bytemuck::bytes_of(&skin_uniforms),
+    );
 
     for cascade in 0..CSM_CASCADES {
         let shadow_frame_uniforms = ShadowFrameUniforms {
@@ -1531,6 +1582,7 @@ pub fn prepare_frame(
                 item.metallic,
             ],
             roughness_ao_tex: [item.roughness, item.ao, item.tex_blend, item.uv_scale],
+            skin_params: [if item.is_skinned { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&slot.buffer, 0, bytemuck::bytes_of(&uniforms));
         draws.push(PreparedDrawItem {
@@ -1568,18 +1620,8 @@ fn push_line(out: &mut Vec<CubeVertex>, a: Vec3, b: Vec3, color: [f32; 3]) {
     if out.len() + 2 > MAX_DEBUG_LINE_VERTS {
         return;
     }
-    out.push(CubeVertex {
-        pos: a.to_array(),
-        normal: [0.0, 1.0, 0.0],
-        color,
-        uv: [0.0, 0.0],
-    });
-    out.push(CubeVertex {
-        pos: b.to_array(),
-        normal: [0.0, 1.0, 0.0],
-        color,
-        uv: [0.0, 0.0],
-    });
+    out.push(CubeVertex::new_static(a.to_array(), [0.0, 1.0, 0.0], color, [0.0, 0.0]));
+    out.push(CubeVertex::new_static(b.to_array(), [0.0, 1.0, 0.0], color, [0.0, 0.0]));
 }
 
 fn build_debug_overlay_lines(scene: &ExtractedScene) -> Vec<CubeVertex> {

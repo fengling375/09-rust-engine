@@ -1,3 +1,4 @@
+mod animation;
 mod dxgi_ring;
 mod gltf_loader;
 mod hdr_loader;
@@ -20,6 +21,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use animation::AnimationPlayer;
 use dxgi_ring::{Dx12GpuContext, DxgiSharedSurfaceRing, create_dx12_gpu_context};
 use engine_ipc::{EditorRequest, EngineTelemetry, ExternalSlotDescriptor};
 use engine_sdk::bevy_reflect::TypeRegistry;
@@ -118,6 +120,7 @@ struct EngineHost {
     is_playing: bool,
     pie_snapshot: Option<scene_io::SceneFile>,
     profiler: FrameProfiler,
+    anim_player: AnimationPlayer,
     dx12_validation: bool,
     initial_size: (u32, u32),
 }
@@ -322,6 +325,7 @@ impl EngineHost {
             is_playing: false,
             pie_snapshot: None,
             profiler: FrameProfiler::default(),
+            anim_player: AnimationPlayer::default(),
             dx12_validation,
             initial_size,
         }
@@ -676,6 +680,57 @@ impl EngineHost {
         println!("[engine_host] {msg}");
         self.scene_bridge.push_log(msg);
         Ok(id)
+    }
+
+    fn load_rigged_glb_into_runtime(&mut self, path: &Path) -> Result<(u32, usize, usize), String> {
+        if !path.exists()
+            && path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("rigged_beacon.glb"))
+        {
+            gltf_loader::write_procedural_rigged_glb(path)?;
+        }
+        let rigged = gltf_loader::load_rigged_glb_file(path)?;
+        let rt = self
+            .render_runtime
+            .as_mut()
+            .ok_or_else(|| "render runtime is not initialized".to_string())?;
+        let id = if rigged.mesh.is_skinned {
+            rt.gpu_pool.insert_skinned_mesh_buffers(
+                &rt.gpu.device,
+                &rigged.mesh.name,
+                &rigged.mesh.vertices,
+                &rigged.mesh.indices,
+                rigged.mesh.base_color,
+                rigged.mesh.metallic,
+                rigged.mesh.roughness,
+            )
+        } else {
+            rt.gpu_pool.insert_mesh_buffers(
+                &rt.gpu.device,
+                &rigged.mesh.name,
+                &rigged.mesh.vertices,
+                &rigged.mesh.indices,
+                rigged.mesh.base_color,
+                rigged.mesh.metallic,
+                rigged.mesh.roughness,
+            )
+        };
+        rt.default_glb_mesh_id = id;
+        let vram_creates = rt.gpu_pool.creation_count();
+        let clip_count = rigged.clips.len();
+        let joint_count = rigged.skeleton.as_ref().map(|s| s.joints.len()).unwrap_or(0);
+        if let Some(skel) = rigged.skeleton {
+            self.anim_player.load_rig(skel, rigged.clips);
+        }
+        let msg = format!(
+            "Loaded Rigged GLB '{}' (id={id}, joints={joint_count}, clips={clip_count}, vram_creates={vram_creates})",
+            rigged.mesh.name
+        );
+        println!("[engine_host] {msg}");
+        self.scene_bridge.push_log(msg);
+        Ok((id, joint_count, clip_count))
     }
 
     fn reload_render_from(&mut self, source_path: &Path) -> Result<Duration, String> {
@@ -1033,6 +1088,7 @@ impl EngineHost {
             scene_params,
             dynamic_instances: &dynamic_instances,
             point_lights: &point_lights,
+            skin_matrices: self.anim_player.skin_matrices(),
             tick,
             elapsed_secs,
         };
@@ -1118,6 +1174,10 @@ impl EngineHost {
             fxaa_enabled: self.scene_bridge.fxaa_enabled,
             ibl_intensity: self.scene_bridge.ibl_intensity,
             hdr_env_loaded: self.scene_bridge.hdr_env_loaded,
+            active_anim_clip: self.anim_player.active_clip_name().to_string(),
+            anim_playing: self.anim_player.playing,
+            anim_joints: self.anim_player.joint_count() as u32,
+            anim_clips: self.anim_player.clip_names(),
         };
 
         if let Ok(mut guard) = ipc.shared_state.lock() {
@@ -1460,6 +1520,30 @@ impl EngineHost {
                         self.scene_bridge.push_log(format!("LoadHdrEnv failed: {e}"));
                     }
                 }
+                EditorRequest::LoadRiggedGlb { path } => {
+                    if let Err(e) = self.load_rigged_glb_into_runtime(Path::new(&path)) {
+                        eprintln!("[engine_host] LoadRiggedGlb error: {e}");
+                        self.scene_bridge.push_log(format!("LoadRiggedGlb failed: {e}"));
+                    }
+                }
+                EditorRequest::PlayAnimation { clip, blend_secs } => {
+                    match self.anim_player.play_clip(&clip, blend_secs) {
+                        Ok(name) => self.scene_bridge.push_log(format!("PlayAnimation clip={name} blend={blend_secs:.2}s")),
+                        Err(e) => {
+                            eprintln!("[engine_host] PlayAnimation error: {e}");
+                            self.scene_bridge.push_log(format!("PlayAnimation failed: {e}"));
+                        }
+                    }
+                }
+                EditorRequest::SetAnimPlaying { playing } => {
+                    self.anim_player.playing = playing;
+                    self.scene_bridge.push_log(format!("Anim playing={playing}"));
+                }
+                EditorRequest::SetAnimSpeed { speed } => {
+                    if let Err(e) = self.anim_player.set_speed(speed) {
+                        eprintln!("[engine_host] SetAnimSpeed error: {e}");
+                    }
+                }
                 EditorRequest::Ping | EditorRequest::GetState => {}
             }
         }
@@ -1497,6 +1581,7 @@ impl EngineHost {
                 .push_log(format!("CAUGHT panic: {msg}"));
         }
 
+        self.anim_player.step(dt);
         self.world.resource_mut::<CameraState>().step(dt);
         self.world
             .resource_mut::<Messages<PlaySoundMessage>>()
@@ -1648,9 +1733,10 @@ impl EngineHost {
             let dbg_flag = if self.scene_bridge.debug_overlay_enabled { "on" } else { "off" };
             let fxaa_flag = if self.scene_bridge.fxaa_enabled { "on" } else { "off" };
             let hdr_env_flag = if rt.gpu_pool.hdr_env_loaded() { "on" } else { "off" };
+            let anim_playing_flag = if self.anim_player.playing { "on" } else { "off" };
             let prof = self.profiler.stats();
             println!(
-                "[RENDER_STATUS] plugin={render_name} version={} gen={} frame_seq={} size={}x{} tex={} fence={} fence_val={} vram_mb={} vram_creation_count={} render_reloads={} dx12_val_errs={val_errs} fps={:.1} uploaded_meshes={} shadow_map={sm}x{sm} textures={} ktx2_textures={} dynamic_instances={dyn_count} dynamic_glb_instances={dyn_glb_count} point_lights={pl_count} skybox=on debug_overlay={dbg_flag} exposure={:.2} fog={:.3} p95_ms={:.2} hdr_post=on fxaa={fxaa_flag} bloom_mips=3 csm_cascades={} hdr_env={hdr_env_flag} ibl={:.2}",
+                "[RENDER_STATUS] plugin={render_name} version={} gen={} frame_seq={} size={}x{} tex={} fence={} fence_val={} vram_mb={} vram_creation_count={} render_reloads={} dx12_val_errs={val_errs} fps={:.1} uploaded_meshes={} shadow_map={sm}x{sm} textures={} ktx2_textures={} dynamic_instances={dyn_count} dynamic_glb_instances={dyn_glb_count} point_lights={pl_count} skybox=on debug_overlay={dbg_flag} exposure={:.2} fog={:.3} p95_ms={:.2} hdr_post=on fxaa={fxaa_flag} bloom_mips=3 csm_cascades={} hdr_env={hdr_env_flag} ibl={:.2} skinned_joints={} anim_clip={} anim_playing={anim_playing_flag}",
                 desc.render_version,
                 desc.generation,
                 desc.frame_seq,
@@ -1670,7 +1756,9 @@ impl EngineHost {
                 self.scene_bridge.fog_density,
                 prof.p95_frame_ms,
                 engine_render_sdk::CSM_CASCADES,
-                self.scene_bridge.ibl_intensity
+                self.scene_bridge.ibl_intensity,
+                self.anim_player.joint_count(),
+                self.anim_player.active_clip_name()
             );
         } else {
             println!("[RENDER_STATUS] disabled");
@@ -2320,6 +2408,50 @@ fn run_script_mode(host: &mut EngineHost) {
                     }
                 } else {
                     println!("[ERR] set_ibl expects: set_ibl <intensity>");
+                }
+            }
+            "load_rigged_glb" => {
+                let path = arg.trim();
+                if path.is_empty() {
+                    println!("[ERR] load_rigged_glb expects: load_rigged_glb <path.glb>");
+                } else {
+                    match host.load_rigged_glb_into_runtime(Path::new(path)) {
+                        Ok((id, joints, clips)) => println!("[OK] load_rigged_glb id={id} joints={joints} clips={clips}"),
+                        Err(e) => println!("[ERR] load_rigged_glb: {e}"),
+                    }
+                }
+            }
+            "play_anim" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if let Some(&clip) = parts.first() {
+                    let blend = parts.get(1).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.25);
+                    match host.anim_player.play_clip(clip, blend) {
+                        Ok(name) => println!("[OK] play_anim clip={name} blend={blend:.2}"),
+                        Err(e) => println!("[ERR] play_anim: {e}"),
+                    }
+                } else {
+                    println!("[ERR] play_anim expects: play_anim <clip> [blend_secs]");
+                }
+            }
+            "set_anim_playing" => match arg.trim() {
+                "on" | "1" | "true" => {
+                    host.anim_player.playing = true;
+                    println!("[OK] set_anim_playing playing=on");
+                }
+                "off" | "0" | "false" => {
+                    host.anim_player.playing = false;
+                    println!("[OK] set_anim_playing playing=off");
+                }
+                _ => println!("[ERR] set_anim_playing expects: set_anim_playing <on|off>"),
+            },
+            "set_anim_speed" => {
+                if let Ok(speed) = arg.trim().parse::<f32>() {
+                    match host.anim_player.set_speed(speed) {
+                        Ok(()) => println!("[OK] set_anim_speed speed={:.2}", host.anim_player.speed),
+                        Err(e) => println!("[ERR] set_anim_speed: {e}"),
+                    }
+                } else {
+                    println!("[ERR] set_anim_speed expects: set_anim_speed <speed>");
                 }
             }
             "panic_test" => {

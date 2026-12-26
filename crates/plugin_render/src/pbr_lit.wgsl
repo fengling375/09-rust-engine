@@ -1,9 +1,11 @@
-// Phase 5C: 3-Cascade Directional Shadow Maps (CSM) + Equirectangular HDR IBL PBR Shader.
+// Phase 6A: 3-Cascade CSM + Equirectangular HDR IBL + GPU Linear-Blend Skinning PBR Shader.
 struct VsIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec3<f32>,
     @location(3) uv: vec2<f32>,
+    @location(4) joint_indices: vec4<u32>,
+    @location(5) joint_weights: vec4<f32>,
 };
 
 struct VsOut {
@@ -19,6 +21,11 @@ struct DrawUniforms {
     normal_model: mat4x4<f32>,
     base_color_metallic: vec4<f32>,
     roughness_ao_tex: vec4<f32>,
+    skin_params: vec4<f32>,
+};
+
+struct SkinUniforms {
+    joint_matrices: array<mat4x4<f32>, 64>,
 };
 
 struct FrameUniforms {
@@ -46,15 +53,31 @@ struct FrameUniforms {
 @group(0) @binding(5) var mat_sampler: sampler;
 @group(0) @binding(6) var env_hdr_tex: texture_2d<f32>;
 @group(0) @binding(7) var env_hdr_sampler: sampler;
+@group(0) @binding(8) var<uniform> skin: SkinUniforms;
 @group(1) @binding(0) var<uniform> draw: DrawUniforms;
 
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
-    let world_pos = draw.model * vec4<f32>(in.pos, 1.0);
+    var local_pos = vec4<f32>(in.pos, 1.0);
+    var local_norm = vec4<f32>(in.normal, 0.0);
+    if (draw.skin_params.x > 0.5) {
+        let j0 = min(in.joint_indices.x, 63u);
+        let j1 = min(in.joint_indices.y, 63u);
+        let j2 = min(in.joint_indices.z, 63u);
+        let j3 = min(in.joint_indices.w, 63u);
+        let skin_mat =
+            skin.joint_matrices[j0] * in.joint_weights.x +
+            skin.joint_matrices[j1] * in.joint_weights.y +
+            skin.joint_matrices[j2] * in.joint_weights.z +
+            skin.joint_matrices[j3] * in.joint_weights.w;
+        local_pos = skin_mat * local_pos;
+        local_norm = skin_mat * local_norm;
+    }
+    let world_pos = draw.model * local_pos;
     out.clip_pos = frame.view_proj * world_pos;
     out.world_pos = world_pos.xyz;
-    out.world_normal = (draw.normal_model * vec4<f32>(in.normal, 0.0)).xyz;
+    out.world_normal = (draw.normal_model * local_norm).xyz;
     out.color = in.color;
     out.uv = in.uv;
     return out;

@@ -197,6 +197,28 @@ pub struct ParentEntity {
     pub parent_name: String,
 }
 
+#[derive(Component, bevy_reflect::Reflect, Debug, Clone, PartialEq)]
+#[reflect(Component, Default)]
+pub struct SkeletalAnimator {
+    pub clip_name: String,
+    pub speed: f32,
+    pub playing: bool,
+    pub looping: bool,
+    pub blend_time: f32,
+}
+
+impl Default for SkeletalAnimator {
+    fn default() -> Self {
+        Self {
+            clip_name: "IdleSway".to_string(),
+            speed: 1.0,
+            playing: true,
+            looping: true,
+            blend_time: 0.25,
+        }
+    }
+}
+
 pub fn register_core_sdk_types(reg: &mut bevy_reflect::TypeRegistry) {
     reg.register::<bool>();
     reg.register::<i32>();
@@ -217,6 +239,7 @@ pub fn register_core_sdk_types(reg: &mut bevy_reflect::TypeRegistry) {
     reg.register::<ParentEntity>();
     reg.register::<RigidBody3D>();
     reg.register::<AudioEmitter3D>();
+    reg.register::<SkeletalAnimator>();
 }
 
 /// Core persistent engine resources.

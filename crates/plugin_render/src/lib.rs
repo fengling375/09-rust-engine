@@ -96,22 +96,26 @@ extern "C-unwind" fn render_frame(state_ptr: *mut c_void, ctx: &mut RenderFrameC
             tex_blend: 0.14,
             uv_scale: 2.0,
             cast_shadows: true,
+            is_skinned: rec.is_skinned,
         });
     }
 
     for inst in ctx.dynamic_instances {
-        let mesh = if inst.mesh_id == 0 {
-            MeshBinding::BuiltinCube
+        let (mesh, is_skinned) = if inst.mesh_id == 0 {
+            (MeshBinding::BuiltinCube, false)
         } else if let Some(rec) = ctx.gpu_pool.get_mesh(inst.mesh_id) {
-            MeshBinding::PoolBuffers {
-                vertex: rec.vb,
-                index: Some(rec.ib),
-                vertex_count: 0,
-                index_count: rec.index_count,
-                index_format: rec.index_format,
-            }
+            (
+                MeshBinding::PoolBuffers {
+                    vertex: rec.vb,
+                    index: Some(rec.ib),
+                    vertex_count: 0,
+                    index_count: rec.index_count,
+                    index_format: rec.index_format,
+                },
+                rec.is_skinned,
+            )
         } else {
-            MeshBinding::BuiltinCube
+            (MeshBinding::BuiltinCube, false)
         };
         let rot = Quat::from_euler(
             EulerRot::YXZ,
@@ -133,6 +137,7 @@ extern "C-unwind" fn render_frame(state_ptr: *mut c_void, ctx: &mut RenderFrameC
             tex_blend: 0.16,
             uv_scale: 2.0,
             cast_shadows: inst.cast_shadows,
+            is_skinned,
         });
     }
 
@@ -155,6 +160,7 @@ extern "C-unwind" fn render_frame(state_ptr: *mut c_void, ctx: &mut RenderFrameC
         ctx.queue,
         &extracted,
         ctx.gpu_pool,
+        ctx.skin_matrices,
         &mut state.resources,
     );
     let sorted_queue = queue_draws(&prepared, extracted.camera_position);
