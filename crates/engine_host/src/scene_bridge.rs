@@ -31,6 +31,7 @@ pub struct SceneBridge {
     pub bloom_intensity: f32,
     pub vignette_strength: f32,
     pub fog_density: f32,
+    pub fxaa_enabled: bool,
     logs: VecDeque<String>,
     cached_snapshot: SceneHierarchySnapshot,
     pub dirty: bool,
@@ -51,6 +52,7 @@ impl SceneBridge {
             bloom_intensity: 0.18,
             vignette_strength: 0.15,
             fog_density: 0.012,
+            fxaa_enabled: true,
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
             cached_snapshot: SceneHierarchySnapshot::default(),
             dirty: true,
@@ -82,6 +84,102 @@ impl SceneBridge {
         ));
         self.dirty = true;
         Ok(())
+    }
+
+    pub fn set_fxaa(&mut self, enabled: bool) {
+        self.fxaa_enabled = enabled;
+        self.push_log(format!("FXAA {}", if enabled { "ON" } else { "OFF" }));
+        self.dirty = true;
+    }
+
+    pub fn add_component_by_kind(
+        &mut self,
+        world: &mut World,
+        entity_bits: u64,
+        kind: &str,
+    ) -> Result<&'static str, String> {
+        let Some(entity) = Entity::try_from_bits(entity_bits) else {
+            return Err(format!("invalid entity_bits: {entity_bits}"));
+        };
+        if world.get_entity(entity).is_err() {
+            return Err("entity not found".to_string());
+        }
+        let canonical = match kind.trim() {
+            "MaterialPbr" => {
+                if world.get::<MaterialPbr>(entity).is_none() {
+                    world.entity_mut(entity).insert(MaterialPbr::default());
+                }
+                "MaterialPbr"
+            }
+            "PointLight3D" => {
+                if world.get::<PointLight3D>(entity).is_none() {
+                    world.entity_mut(entity).insert(PointLight3D::default());
+                }
+                "PointLight3D"
+            }
+            "RigidBody3D" => {
+                if world.get::<RigidBody3D>(entity).is_none() {
+                    world.entity_mut(entity).insert(RigidBody3D::default());
+                }
+                "RigidBody3D"
+            }
+            "AudioEmitter3D" => {
+                if world.get::<AudioEmitter3D>(entity).is_none() {
+                    world.entity_mut(entity).insert(AudioEmitter3D::default());
+                }
+                "AudioEmitter3D"
+            }
+            "ParentEntity" => {
+                if world.get::<ParentEntity>(entity).is_none() {
+                    world.entity_mut(entity).insert(ParentEntity::default());
+                }
+                "ParentEntity"
+            }
+            other => return Err(format!("unsupported component kind: {other}")),
+        };
+        self.push_log(format!("Added component {canonical}"));
+        self.dirty = true;
+        Ok(canonical)
+    }
+
+    pub fn remove_component_by_kind(
+        &mut self,
+        world: &mut World,
+        entity_bits: u64,
+        kind: &str,
+    ) -> Result<&'static str, String> {
+        let Some(entity) = Entity::try_from_bits(entity_bits) else {
+            return Err(format!("invalid entity_bits: {entity_bits}"));
+        };
+        if world.get_entity(entity).is_err() {
+            return Err("entity not found".to_string());
+        }
+        let canonical = match kind.trim() {
+            "MaterialPbr" => {
+                world.entity_mut(entity).remove::<MaterialPbr>();
+                "MaterialPbr"
+            }
+            "PointLight3D" => {
+                world.entity_mut(entity).remove::<PointLight3D>();
+                "PointLight3D"
+            }
+            "RigidBody3D" => {
+                world.entity_mut(entity).remove::<RigidBody3D>();
+                "RigidBody3D"
+            }
+            "AudioEmitter3D" => {
+                world.entity_mut(entity).remove::<AudioEmitter3D>();
+                "AudioEmitter3D"
+            }
+            "ParentEntity" => {
+                world.entity_mut(entity).remove::<ParentEntity>();
+                "ParentEntity"
+            }
+            other => return Err(format!("unsupported removable component kind: {other}")),
+        };
+        self.push_log(format!("Removed component {canonical}"));
+        self.dirty = true;
+        Ok(canonical)
     }
 
     pub fn push_log(&mut self, msg: impl Into<String>) {
@@ -471,6 +569,7 @@ impl SceneBridge {
         params.bloom_intensity = self.bloom_intensity;
         params.vignette_strength = self.vignette_strength;
         params.fog_density = self.fog_density;
+        params.fxaa_enabled = self.fxaa_enabled;
         params.turntable_offset_rad = turntable_angle;
         params
     }
@@ -1607,5 +1706,29 @@ mod tests {
         let (child_world_pos, _, _, _) = bridge.resolve_world_trs(&world, spawned[1]).unwrap();
         assert!((child_world_pos.x - 4.0).abs() < 1e-3);
         assert!((child_world_pos.y - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn add_and_remove_components_by_kind() {
+        let mut world = World::new();
+        let ent = world
+            .spawn((NameLabel("TestBox".to_string()), Transform3D::default()))
+            .id();
+        let mut bridge = SceneBridge::new(vec![(ent, "mesh")], ent);
+        let bits = ent.to_bits();
+
+        assert!(world.get::<PointLight3D>(ent).is_none());
+        bridge.add_component_by_kind(&mut world, bits, "PointLight3D").unwrap();
+        assert!(world.get::<PointLight3D>(ent).is_some());
+        assert_eq!(bridge.collect_point_lights(&world).len(), 1);
+
+        bridge.add_component_by_kind(&mut world, bits, "RigidBody3D").unwrap();
+        assert!(world.get::<RigidBody3D>(ent).is_some());
+
+        bridge.remove_component_by_kind(&mut world, bits, "PointLight3D").unwrap();
+        assert!(world.get::<PointLight3D>(ent).is_none());
+        assert_eq!(bridge.collect_point_lights(&world).len(), 0);
+
+        assert!(bridge.add_component_by_kind(&mut world, bits, "UnknownComp").is_err());
     }
 }

@@ -66,6 +66,12 @@ pub struct EngineTelemetry {
     pub fog_density: f32,
     #[serde(default)]
     pub frame_time_history_ms: Vec<f32>,
+    #[serde(default = "default_true")]
+    pub fxaa_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -206,6 +212,17 @@ pub enum EditorRequest {
         bloom_intensity: f32,
         vignette_strength: f32,
         fog_density: f32,
+    },
+    SetFxaa {
+        enabled: bool,
+    },
+    AddComponent {
+        entity_bits: u64,
+        component_kind: String,
+    },
+    RemoveComponent {
+        entity_bits: u64,
+        component_kind: String,
     },
 }
 

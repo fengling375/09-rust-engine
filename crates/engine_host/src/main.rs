@@ -1114,6 +1114,7 @@ impl EngineHost {
             vignette_strength: self.scene_bridge.vignette_strength,
             fog_density: self.scene_bridge.fog_density,
             frame_time_history_ms: self.profiler.recent_samples(48),
+            fxaa_enabled: self.scene_bridge.fxaa_enabled,
         };
 
         if let Ok(mut guard) = ipc.shared_state.lock() {
@@ -1415,6 +1416,35 @@ impl EngineHost {
                         self.scene_bridge.push_log(format!("SetPostProcess failed: {e}"));
                     }
                 }
+                EditorRequest::SetFxaa { enabled } => {
+                    self.scene_bridge.set_fxaa(enabled);
+                }
+                EditorRequest::AddComponent {
+                    entity_bits,
+                    component_kind,
+                } => {
+                    if let Err(e) = self.scene_bridge.add_component_by_kind(
+                        &mut self.world,
+                        entity_bits,
+                        &component_kind,
+                    ) {
+                        eprintln!("[engine_host] AddComponent error: {e}");
+                        self.scene_bridge.push_log(format!("AddComponent failed: {e}"));
+                    }
+                }
+                EditorRequest::RemoveComponent {
+                    entity_bits,
+                    component_kind,
+                } => {
+                    if let Err(e) = self.scene_bridge.remove_component_by_kind(
+                        &mut self.world,
+                        entity_bits,
+                        &component_kind,
+                    ) {
+                        eprintln!("[engine_host] RemoveComponent error: {e}");
+                        self.scene_bridge.push_log(format!("RemoveComponent failed: {e}"));
+                    }
+                }
                 EditorRequest::Ping | EditorRequest::GetState => {}
             }
         }
@@ -1601,9 +1631,10 @@ impl EngineHost {
             let dyn_glb_count = dyn_insts.iter().filter(|i| i.mesh_id != 0).count();
             let pl_count = self.scene_bridge.collect_point_lights(&self.world).len();
             let dbg_flag = if self.scene_bridge.debug_overlay_enabled { "on" } else { "off" };
+            let fxaa_flag = if self.scene_bridge.fxaa_enabled { "on" } else { "off" };
             let prof = self.profiler.stats();
             println!(
-                "[RENDER_STATUS] plugin={render_name} version={} gen={} frame_seq={} size={}x{} tex={} fence={} fence_val={} vram_mb={} vram_creation_count={} render_reloads={} dx12_val_errs={val_errs} fps={:.1} uploaded_meshes={} shadow_map={sm}x{sm} textures={} ktx2_textures={} dynamic_instances={dyn_count} dynamic_glb_instances={dyn_glb_count} point_lights={pl_count} skybox=on debug_overlay={dbg_flag} exposure={:.2} fog={:.3} p95_ms={:.2} hdr_post=on",
+                "[RENDER_STATUS] plugin={render_name} version={} gen={} frame_seq={} size={}x{} tex={} fence={} fence_val={} vram_mb={} vram_creation_count={} render_reloads={} dx12_val_errs={val_errs} fps={:.1} uploaded_meshes={} shadow_map={sm}x{sm} textures={} ktx2_textures={} dynamic_instances={dyn_count} dynamic_glb_instances={dyn_glb_count} point_lights={pl_count} skybox=on debug_overlay={dbg_flag} exposure={:.2} fog={:.3} p95_ms={:.2} hdr_post=on fxaa={fxaa_flag} bloom_mips=3",
                 desc.render_version,
                 desc.generation,
                 desc.frame_seq,
@@ -2181,6 +2212,49 @@ fn run_script_mode(host: &mut EngineHost) {
                     }
                 } else {
                     println!("[ERR] set_post_process expects: set_post_process <exposure> <bloom> <vignette> <fog>");
+                }
+            }
+            "set_fxaa" => {
+                match arg.trim() {
+                    "on" | "1" | "true" => {
+                        host.scene_bridge.set_fxaa(true);
+                        println!("[OK] set_fxaa enabled=on");
+                    }
+                    "off" | "0" | "false" => {
+                        host.scene_bridge.set_fxaa(false);
+                        println!("[OK] set_fxaa enabled=off");
+                    }
+                    _ => println!("[ERR] set_fxaa expects: set_fxaa <on|off>"),
+                }
+            }
+            "add_component" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if parts.len() == 2 {
+                    if let Some(ent) = host.scene_bridge.find_featured_by_name(&host.world, parts[0]) {
+                        match host.scene_bridge.add_component_by_kind(&mut host.world, ent.to_bits(), parts[1]) {
+                            Ok(kind) => println!("[OK] add_component entity={} kind={kind}", parts[0]),
+                            Err(e) => println!("[ERR] add_component: {e}"),
+                        }
+                    } else {
+                        println!("[ERR] add_component: entity '{}' not found", parts[0]);
+                    }
+                } else {
+                    println!("[ERR] add_component expects: add_component <entity_name> <kind>");
+                }
+            }
+            "remove_component" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if parts.len() == 2 {
+                    if let Some(ent) = host.scene_bridge.find_featured_by_name(&host.world, parts[0]) {
+                        match host.scene_bridge.remove_component_by_kind(&mut host.world, ent.to_bits(), parts[1]) {
+                            Ok(kind) => println!("[OK] remove_component entity={} kind={kind}", parts[0]),
+                            Err(e) => println!("[ERR] remove_component: {e}"),
+                        }
+                    } else {
+                        println!("[ERR] remove_component: entity '{}' not found", parts[0]);
+                    }
+                } else {
+                    println!("[ERR] remove_component expects: remove_component <entity_name> <kind>");
                 }
             }
             "panic_test" => {

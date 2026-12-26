@@ -52,6 +52,9 @@ fn render_inspector_panel_inner(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) 
             scroll = scroll.child(render_component_section(c_idx, selected_bits, comp, tx));
         }
     }
+    if selected_bits != 0 {
+        scroll = scroll.child(render_add_component_strip(selected_bits, tx));
+    }
     scroll = scroll.child(render_post_process_section(snap, tx));
 
     div()
@@ -188,26 +191,58 @@ fn render_component_section(
                         .whitespace_nowrap()
                         .child(comp.short_name.clone()),
                 )
-                .child(
-                    div()
-                        .px(px(5.0))
-                        .h(px(16.0))
-                        .flex()
-                        .items_center()
-                        .rounded(px(3.0))
-                        .bg(rgb(badge_bg))
-                        .border_1()
-                        .border_color(rgb(if comp.is_dynamic_plugin {
-                            theme::ACCENT_STEEL
-                        } else {
-                            theme::BORDER_HAIRLINE
-                        }))
-                        .font_family(theme::MONO_FONT)
-                        .text_size(px(9.0))
-                        .text_color(rgb(badge_fg))
-                        .whitespace_nowrap()
-                        .child(badge_text),
-                ),
+                .child({
+                    let mut right = div().flex().items_center().gap(px(4.0)).child(
+                        div()
+                            .px(px(5.0))
+                            .h(px(16.0))
+                            .flex()
+                            .items_center()
+                            .rounded(px(3.0))
+                            .bg(rgb(badge_bg))
+                            .border_1()
+                            .border_color(rgb(if comp.is_dynamic_plugin {
+                                theme::ACCENT_STEEL
+                            } else {
+                                theme::BORDER_HAIRLINE
+                            }))
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(9.0))
+                            .text_color(rgb(badge_fg))
+                            .whitespace_nowrap()
+                            .child(badge_text),
+                    );
+                    if is_removable_component(&comp.short_name) {
+                        let tx_rm = tx.clone();
+                        let kind_rm = comp.short_name.clone();
+                        right = right.child(
+                            div()
+                                .id(SharedString::from(format!("rm_comp_{c_idx}")))
+                                .w(px(16.0))
+                                .h(px(16.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(3.0))
+                                .bg(rgb(theme::BG_INPUT))
+                                .border_1()
+                                .border_color(rgb(theme::BORDER_HAIRLINE))
+                                .font_family(theme::MONO_FONT)
+                                .text_size(px(10.0))
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                .cursor_pointer()
+                                .on_click(move |_, _, _| {
+                                    let _ = tx_rm.send(EditorRequest::RemoveComponent {
+                                        entity_bits,
+                                        component_kind: kind_rm.clone(),
+                                    });
+                                })
+                                .child("x"),
+                        );
+                    }
+                    right
+                }),
         )
         .child(body)
         .into_any_element()
@@ -519,12 +554,76 @@ fn readonly_row(label: &str, value: String) -> AnyElement {
         .into_any_element()
 }
 
+fn is_removable_component(short_name: &str) -> bool {
+    matches!(
+        short_name,
+        "MaterialPbr" | "PointLight3D" | "RigidBody3D" | "AudioEmitter3D" | "ParentEntity"
+    )
+}
+
+fn render_add_component_strip(entity_bits: u64, tx: &Sender<EditorRequest>) -> AnyElement {
+    const ADDABLE: [(&str, &str); 5] = [
+        ("+Mat", "MaterialPbr"),
+        ("+Light", "PointLight3D"),
+        ("+Phys", "RigidBody3D"),
+        ("+Audio", "AudioEmitter3D"),
+        ("+Parent", "ParentEntity"),
+    ];
+    let mut row = div().flex().flex_wrap().gap(px(4.0));
+    for (idx, (label, kind)) in ADDABLE.iter().enumerate() {
+        let tx_add = tx.clone();
+        let kind_str = (*kind).to_string();
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("add_comp_{idx}")))
+                .px(px(6.0))
+                .h(px(18.0))
+                .flex()
+                .items_center()
+                .rounded(px(3.0))
+                .bg(rgb(theme::BG_INPUT))
+                .border_1()
+                .border_color(rgb(theme::BORDER_HAIRLINE))
+                .font_family(theme::MONO_FONT)
+                .text_size(px(9.0))
+                .text_color(rgb(theme::TEXT_MUTED))
+                .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                .cursor_pointer()
+                .on_click(move |_, _, _| {
+                    let _ = tx_add.send(EditorRequest::AddComponent {
+                        entity_bits,
+                        component_kind: kind_str.clone(),
+                    });
+                })
+                .child(*label),
+        );
+    }
+    div()
+        .px(px(8.0))
+        .py(px(6.0))
+        .border_b_1()
+        .border_color(rgb(theme::BORDER_HAIRLINE))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(px(9.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::TEXT_DIM))
+                .child("ADD COMPONENT"),
+        )
+        .child(row)
+        .into_any_element()
+}
+
 fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -> AnyElement {
     let t = &snap.telemetry;
     let exposure = if t.exposure > 0.01 { t.exposure } else { 1.0 };
     let bloom = t.bloom_intensity;
     let vignette = t.vignette_strength;
     let fog = t.fog_density;
+    let fxaa_on = t.fxaa_enabled;
 
     let make_row = |id_prefix: &'static str,
                     label: &'static str,
@@ -751,7 +850,54 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                         fog_density: (fog + 0.005).clamp(0.0, 0.5),
                     },
                     3,
-                )),
+                ))
+                .child({
+                    let tx_fxaa = tx.clone();
+                    let next_fxaa = !fxaa_on;
+                    div()
+                        .h(px(22.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child("fxaa (anti-alias)"),
+                        )
+                        .child(
+                            div()
+                                .id("btn_pp_fxaa")
+                                .px(px(8.0))
+                                .h(px(18.0))
+                                .flex()
+                                .items_center()
+                                .rounded(px(3.0))
+                                .bg(rgb(if fxaa_on {
+                                    theme::ACCENT_TINT_BG
+                                } else {
+                                    theme::BG_INPUT
+                                }))
+                                .border_1()
+                                .border_color(rgb(if fxaa_on {
+                                    theme::ACCENT_STEEL
+                                } else {
+                                    theme::BORDER_HAIRLINE
+                                }))
+                                .font_family(theme::MONO_FONT)
+                                .text_size(px(10.0))
+                                .text_color(rgb(if fxaa_on {
+                                    theme::ACCENT_STEEL
+                                } else {
+                                    theme::TEXT_MUTED
+                                }))
+                                .cursor_pointer()
+                                .on_click(move |_, _, _| {
+                                    let _ = tx_fxaa.send(EditorRequest::SetFxaa { enabled: next_fxaa });
+                                })
+                                .child(if fxaa_on { "ON" } else { "OFF" }),
+                        )
+                }),
         )
         .into_any_element()
 }

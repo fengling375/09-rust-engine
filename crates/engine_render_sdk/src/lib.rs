@@ -522,6 +522,7 @@ pub struct SceneRenderParams {
     pub vignette_strength: f32,
     pub fog_density: f32,
     pub fog_color: [f32; 3],
+    pub fxaa_enabled: bool,
 }
 
 impl Default for SceneRenderParams {
@@ -562,6 +563,7 @@ impl Default for SceneRenderParams {
             vignette_strength: 0.15,
             fog_density: 0.012,
             fog_color: [0.14, 0.18, 0.24],
+            fxaa_enabled: true,
         }
     }
 }

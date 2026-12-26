@@ -160,6 +160,13 @@ pub fn compute_bloom_dimensions(width: u32, height: u32) -> (u32, u32) {
     ((width.max(1) / 2).max(1), (height.max(1) / 2).max(1))
 }
 
+pub fn compute_bloom_pyramid_dimensions(width: u32, height: u32) -> [(u32, u32); 3] {
+    let m0 = compute_bloom_dimensions(width, height);
+    let m1 = compute_bloom_dimensions(m0.0, m0.1);
+    let m2 = compute_bloom_dimensions(m1.0, m1.1);
+    [m0, m1, m2]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeshBinding {
     BuiltinCube,
@@ -217,6 +224,7 @@ pub struct ExtractedScene {
     pub vignette_strength: f32,
     pub fog_density: f32,
     pub fog_color: [f32; 3],
+    pub fxaa_enabled: bool,
     pub camera_position: Vec3,
     pub sun_direction_to_light: Vec3,
     pub sun_visible: bool,
@@ -255,25 +263,39 @@ struct PostProcessTargets {
     height: u32,
     _hdr_tex: wgpu::Texture,
     hdr_view: wgpu::TextureView,
-    _bloom_a_tex: wgpu::Texture,
-    bloom_a_view: wgpu::TextureView,
-    _bloom_b_tex: wgpu::Texture,
-    bloom_b_view: wgpu::TextureView,
+    _bloom_m0_tex: wgpu::Texture,
+    bloom_m0_view: wgpu::TextureView,
+    _bloom_m1_tex: wgpu::Texture,
+    bloom_m1_view: wgpu::TextureView,
+    _bloom_m2_tex: wgpu::Texture,
+    bloom_m2_view: wgpu::TextureView,
+    _bloom_up1_tex: wgpu::Texture,
+    bloom_up1_view: wgpu::TextureView,
+    _bloom_up0_tex: wgpu::Texture,
+    bloom_up0_view: wgpu::TextureView,
+    _ldr_tex: wgpu::Texture,
+    ldr_view: wgpu::TextureView,
     prefilter_bg: wgpu::BindGroup,
-    blur_h_bg: wgpu::BindGroup,
-    blur_v_bg: wgpu::BindGroup,
+    down1_bg: wgpu::BindGroup,
+    down2_bg: wgpu::BindGroup,
+    up1_bg: wgpu::BindGroup,
+    up0_bg: wgpu::BindGroup,
     composite_bg: wgpu::BindGroup,
+    fxaa_bg: wgpu::BindGroup,
 }
 
 pub struct RenderResources {
+    color_format: wgpu::TextureFormat,
     pub shadow_pipeline: wgpu::RenderPipeline,
     pub pbr_pipeline: wgpu::RenderPipeline,
     pub skybox_pipeline: wgpu::RenderPipeline,
     pub grid_pipeline: wgpu::RenderPipeline,
     pub gizmo_pipeline: wgpu::RenderPipeline,
     pub bloom_prefilter_pipeline: wgpu::RenderPipeline,
-    pub bloom_blur_pipeline: wgpu::RenderPipeline,
+    pub bloom_downsample_pipeline: wgpu::RenderPipeline,
+    pub bloom_upsample_pipeline: wgpu::RenderPipeline,
     pub tonemap_composite_pipeline: wgpu::RenderPipeline,
+    pub fxaa_pipeline: wgpu::RenderPipeline,
     shadow_frame_uniform_buffer: wgpu::Buffer,
     shadow_frame_bind_group: wgpu::BindGroup,
     frame_bgl: wgpu::BindGroupLayout,
@@ -292,9 +314,12 @@ pub struct RenderResources {
     post_bgl: wgpu::BindGroupLayout,
     post_sampler: wgpu::Sampler,
     post_prefilter_ub: wgpu::Buffer,
-    post_blur_h_ub: wgpu::Buffer,
-    post_blur_v_ub: wgpu::Buffer,
+    post_down1_ub: wgpu::Buffer,
+    post_down2_ub: wgpu::Buffer,
+    post_up1_ub: wgpu::Buffer,
+    post_up0_ub: wgpu::Buffer,
     post_composite_ub: wgpu::Buffer,
+    post_fxaa_ub: wgpu::Buffer,
     post_targets: Option<PostProcessTargets>,
     draw_bind_group_layout: wgpu::BindGroupLayout,
     draw_slots: Vec<DrawUniformSlot>,
@@ -748,9 +773,12 @@ impl RenderResources {
             })
         };
         let post_prefilter_ub = mk_post_ub("post_prefilter_ub");
-        let post_blur_h_ub = mk_post_ub("post_blur_h_ub");
-        let post_blur_v_ub = mk_post_ub("post_blur_v_ub");
+        let post_down1_ub = mk_post_ub("post_down1_ub");
+        let post_down2_ub = mk_post_ub("post_down2_ub");
+        let post_up1_ub = mk_post_ub("post_up1_ub");
+        let post_up0_ub = mk_post_ub("post_up0_ub");
         let post_composite_ub = mk_post_ub("post_composite_ub");
+        let post_fxaa_ub = mk_post_ub("post_fxaa_ub");
 
         let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("post_process_pipeline_layout"),
@@ -798,20 +826,26 @@ impl RenderResources {
         };
         let bloom_prefilter_pipeline =
             mk_post_pipeline("bloom_prefilter_pipeline", "fs_bloom_prefilter", HDR_COLOR_FORMAT);
-        let bloom_blur_pipeline =
-            mk_post_pipeline("bloom_blur_pipeline", "fs_bloom_blur", HDR_COLOR_FORMAT);
+        let bloom_downsample_pipeline =
+            mk_post_pipeline("bloom_downsample_pipeline", "fs_bloom_downsample", HDR_COLOR_FORMAT);
+        let bloom_upsample_pipeline =
+            mk_post_pipeline("bloom_upsample_pipeline", "fs_bloom_upsample", HDR_COLOR_FORMAT);
         let tonemap_composite_pipeline =
             mk_post_pipeline("tonemap_composite_pipeline", "fs_tonemap_composite", color_format);
+        let fxaa_pipeline = mk_post_pipeline("fxaa_pipeline", "fs_fxaa", color_format);
 
         Self {
+            color_format,
             shadow_pipeline,
             pbr_pipeline,
             skybox_pipeline,
             grid_pipeline,
             gizmo_pipeline,
             bloom_prefilter_pipeline,
-            bloom_blur_pipeline,
+            bloom_downsample_pipeline,
+            bloom_upsample_pipeline,
             tonemap_composite_pipeline,
+            fxaa_pipeline,
             shadow_frame_uniform_buffer,
             shadow_frame_bind_group,
             frame_bgl,
@@ -830,9 +864,12 @@ impl RenderResources {
             post_bgl,
             post_sampler,
             post_prefilter_ub,
-            post_blur_h_ub,
-            post_blur_v_ub,
+            post_down1_ub,
+            post_down2_ub,
+            post_up1_ub,
+            post_up0_ub,
             post_composite_ub,
+            post_fxaa_ub,
             post_targets: None,
             draw_bind_group_layout: draw_bgl,
             draw_slots: Vec::new(),
@@ -848,8 +885,8 @@ impl RenderResources {
         {
             return;
         }
-        let (bw, bh) = compute_bloom_dimensions(w, h);
-        let mk_tex = |label: &'static str, tw: u32, th: u32| {
+        let [m0, m1, m2] = compute_bloom_pyramid_dimensions(w, h);
+        let mk_tex = |label: &'static str, tw: u32, th: u32, fmt: wgpu::TextureFormat| {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
@@ -860,7 +897,7 @@ impl RenderResources {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: HDR_COLOR_FORMAT,
+                format: fmt,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
@@ -868,9 +905,13 @@ impl RenderResources {
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
             (tex, view)
         };
-        let (hdr_tex, hdr_view) = mk_tex("hdr_scene_color_tex", w, h);
-        let (bloom_a_tex, bloom_a_view) = mk_tex("hdr_bloom_a_tex", bw, bh);
-        let (bloom_b_tex, bloom_b_view) = mk_tex("hdr_bloom_b_tex", bw, bh);
+        let (hdr_tex, hdr_view) = mk_tex("hdr_scene_color_tex", w, h, HDR_COLOR_FORMAT);
+        let (bloom_m0_tex, bloom_m0_view) = mk_tex("hdr_bloom_m0_tex", m0.0, m0.1, HDR_COLOR_FORMAT);
+        let (bloom_m1_tex, bloom_m1_view) = mk_tex("hdr_bloom_m1_tex", m1.0, m1.1, HDR_COLOR_FORMAT);
+        let (bloom_m2_tex, bloom_m2_view) = mk_tex("hdr_bloom_m2_tex", m2.0, m2.1, HDR_COLOR_FORMAT);
+        let (bloom_up1_tex, bloom_up1_view) = mk_tex("hdr_bloom_up1_tex", m1.0, m1.1, HDR_COLOR_FORMAT);
+        let (bloom_up0_tex, bloom_up0_view) = mk_tex("hdr_bloom_up0_tex", m0.0, m0.1, HDR_COLOR_FORMAT);
+        let (ldr_tex, ldr_view) = mk_tex("ldr_pre_fxaa_tex", w, h, self.color_format);
 
         let mk_bg = |label: &'static str,
                      ub: &wgpu::Buffer,
@@ -900,24 +941,38 @@ impl RenderResources {
             })
         };
 
-        let prefilter_bg = mk_bg("post_prefilter_bg", &self.post_prefilter_ub, &hdr_view, &bloom_b_view);
-        let blur_h_bg = mk_bg("post_blur_h_bg", &self.post_blur_h_ub, &bloom_a_view, &hdr_view);
-        let blur_v_bg = mk_bg("post_blur_v_bg", &self.post_blur_v_ub, &bloom_b_view, &hdr_view);
-        let composite_bg = mk_bg("post_composite_bg", &self.post_composite_ub, &hdr_view, &bloom_a_view);
+        let prefilter_bg = mk_bg("post_prefilter_bg", &self.post_prefilter_ub, &hdr_view, &bloom_m2_view);
+        let down1_bg = mk_bg("post_down1_bg", &self.post_down1_ub, &bloom_m0_view, &bloom_m2_view);
+        let down2_bg = mk_bg("post_down2_bg", &self.post_down2_ub, &bloom_m1_view, &bloom_m0_view);
+        let up1_bg = mk_bg("post_up1_bg", &self.post_up1_ub, &bloom_m2_view, &bloom_m1_view);
+        let up0_bg = mk_bg("post_up0_bg", &self.post_up0_ub, &bloom_up1_view, &bloom_m0_view);
+        let composite_bg = mk_bg("post_composite_bg", &self.post_composite_ub, &hdr_view, &bloom_up0_view);
+        let fxaa_bg = mk_bg("post_fxaa_bg", &self.post_fxaa_ub, &ldr_view, &bloom_up0_view);
 
         self.post_targets = Some(PostProcessTargets {
             width: w,
             height: h,
             _hdr_tex: hdr_tex,
             hdr_view,
-            _bloom_a_tex: bloom_a_tex,
-            bloom_a_view,
-            _bloom_b_tex: bloom_b_tex,
-            bloom_b_view,
+            _bloom_m0_tex: bloom_m0_tex,
+            bloom_m0_view,
+            _bloom_m1_tex: bloom_m1_tex,
+            bloom_m1_view,
+            _bloom_m2_tex: bloom_m2_tex,
+            bloom_m2_view,
+            _bloom_up1_tex: bloom_up1_tex,
+            bloom_up1_view,
+            _bloom_up0_tex: bloom_up0_tex,
+            bloom_up0_view,
+            _ldr_tex: ldr_tex,
+            ldr_view,
             prefilter_bg,
-            blur_h_bg,
-            blur_v_bg,
+            down1_bg,
+            down2_bg,
+            up1_bg,
+            up0_bg,
             composite_bg,
+            fxaa_bg,
         });
     }
 
@@ -1121,6 +1176,7 @@ pub fn extract_scene(input: &SceneExtractInput<'_>, elapsed_secs: f32) -> Extrac
         vignette_strength: sp.vignette_strength,
         fog_density: sp.fog_density,
         fog_color: sp.fog_color,
+        fxaa_enabled: sp.fxaa_enabled,
         camera_position: cam.position,
         sun_direction_to_light: sun_to_light,
         sun_visible: input.sun_visible,
@@ -1261,7 +1317,7 @@ pub fn prepare_frame(
         .as_ref()
         .map(|pt| (pt.width, pt.height))
         .unwrap_or((1280, 720));
-    let (bw, bh) = compute_bloom_dimensions(vp_w, vp_h);
+    let [m0, m1, m2] = compute_bloom_pyramid_dimensions(vp_w, vp_h);
     let effective_exposure = if scene.is_shader_v2 {
         1.05 * scene.exposure
     } else {
@@ -1277,22 +1333,42 @@ pub fn prepare_frame(
         params: post_params,
         texel_dir: [1.0 / (vp_w as f32), 1.0 / (vp_h as f32), vp_w as f32, vp_h as f32],
     };
-    let blur_h_u = PostUniforms {
+    let down1_u = PostUniforms {
         params: post_params,
-        texel_dir: [1.0 / (bw as f32), 0.0, bw as f32, bh as f32],
+        texel_dir: [1.0 / (m0.0 as f32), 1.0 / (m0.1 as f32), m1.0 as f32, m1.1 as f32],
     };
-    let blur_v_u = PostUniforms {
+    let down2_u = PostUniforms {
         params: post_params,
-        texel_dir: [0.0, 1.0 / (bh as f32), bw as f32, bh as f32],
+        texel_dir: [1.0 / (m1.0 as f32), 1.0 / (m1.1 as f32), m2.0 as f32, m2.1 as f32],
+    };
+    let up1_u = PostUniforms {
+        params: post_params,
+        texel_dir: [1.25 / (m2.0 as f32), 1.25 / (m2.1 as f32), m1.0 as f32, m1.1 as f32],
+    };
+    let up0_u = PostUniforms {
+        params: post_params,
+        texel_dir: [1.25 / (m1.0 as f32), 1.25 / (m1.1 as f32), m0.0 as f32, m0.1 as f32],
     };
     let composite_u = PostUniforms {
         params: post_params,
         texel_dir: [1.0 / (vp_w as f32), 1.0 / (vp_h as f32), vp_w as f32, vp_h as f32],
     };
+    let fxaa_u = PostUniforms {
+        params: [
+            effective_exposure,
+            scene.bloom_intensity,
+            scene.vignette_strength,
+            if scene.fxaa_enabled { 1.0 } else { 0.0 },
+        ],
+        texel_dir: [1.0 / (vp_w as f32), 1.0 / (vp_h as f32), vp_w as f32, vp_h as f32],
+    };
     queue.write_buffer(&resources.post_prefilter_ub, 0, bytemuck::bytes_of(&prefilter_u));
-    queue.write_buffer(&resources.post_blur_h_ub, 0, bytemuck::bytes_of(&blur_h_u));
-    queue.write_buffer(&resources.post_blur_v_ub, 0, bytemuck::bytes_of(&blur_v_u));
+    queue.write_buffer(&resources.post_down1_ub, 0, bytemuck::bytes_of(&down1_u));
+    queue.write_buffer(&resources.post_down2_ub, 0, bytemuck::bytes_of(&down2_u));
+    queue.write_buffer(&resources.post_up1_ub, 0, bytemuck::bytes_of(&up1_u));
+    queue.write_buffer(&resources.post_up0_ub, 0, bytemuck::bytes_of(&up0_u));
     queue.write_buffer(&resources.post_composite_ub, 0, bytemuck::bytes_of(&composite_u));
+    queue.write_buffer(&resources.post_fxaa_ub, 0, bytemuck::bytes_of(&fxaa_u));
 
     let debug_line_uniforms = GridUniforms {
         mvp: scene.view_proj.to_cols_array_2d(),
@@ -1597,12 +1673,15 @@ pub fn execute_render_pass(
         }
     }
 
-    // Pass 3: Half-resolution HDR Bloom bright-pass prefilter (hdr_view -> bloom_a_view).
-    {
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("plugin_render_bloom_prefilter_pass"),
+    let run_post_pass = |encoder: &mut wgpu::CommandEncoder,
+                         label: &'static str,
+                         target: &wgpu::TextureView,
+                         pipeline: &wgpu::RenderPipeline,
+                         bg: &wgpu::BindGroup| {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &pt.bloom_a_view,
+                view: target,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -1615,79 +1694,67 @@ pub fn execute_render_pass(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&resources.bloom_prefilter_pipeline);
-        pass.set_bind_group(0, &pt.prefilter_bg, &[]);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bg, &[]);
         pass.draw(0..3, 0..1);
-    }
+    };
 
-    // Pass 4: Separable Gaussian Blur Horizontal (bloom_a_view -> bloom_b_view).
-    {
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("plugin_render_bloom_blur_h_pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &pt.bloom_b_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&resources.bloom_blur_pipeline);
-        pass.set_bind_group(0, &pt.blur_h_bg, &[]);
-        pass.draw(0..3, 0..1);
-    }
-
-    // Pass 5: Separable Gaussian Blur Vertical (bloom_b_view -> bloom_a_view).
-    {
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("plugin_render_bloom_blur_v_pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &pt.bloom_a_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&resources.bloom_blur_pipeline);
-        pass.set_bind_group(0, &pt.blur_v_bg, &[]);
-        pass.draw(0..3, 0..1);
-    }
-
-    // Pass 6: Final HDR + Bloom Composite + ACES Tone-Mapping + Vignette -> SDR shared surface.
-    {
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("plugin_render_tonemap_composite_pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: ctx.color_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&resources.tonemap_composite_pipeline);
-        pass.set_bind_group(0, &pt.composite_bg, &[]);
-        pass.draw(0..3, 0..1);
-    }
+    // Pass 3: Mip 0 bright-pass prefilter (hdr -> bloom_m0, W/2 x H/2).
+    run_post_pass(
+        ctx.encoder,
+        "plugin_render_bloom_prefilter_pass",
+        &pt.bloom_m0_view,
+        &resources.bloom_prefilter_pipeline,
+        &pt.prefilter_bg,
+    );
+    // Pass 4: Mip 1 downsample (bloom_m0 -> bloom_m1, W/4 x H/4).
+    run_post_pass(
+        ctx.encoder,
+        "plugin_render_bloom_down1_pass",
+        &pt.bloom_m1_view,
+        &resources.bloom_downsample_pipeline,
+        &pt.down1_bg,
+    );
+    // Pass 5: Mip 2 downsample (bloom_m1 -> bloom_m2, W/8 x H/8).
+    run_post_pass(
+        ctx.encoder,
+        "plugin_render_bloom_down2_pass",
+        &pt.bloom_m2_view,
+        &resources.bloom_downsample_pipeline,
+        &pt.down2_bg,
+    );
+    // Pass 6: Tent upsample Mip 2 + Mip 1 -> bloom_up1 (W/4 x H/4).
+    run_post_pass(
+        ctx.encoder,
+        "plugin_render_bloom_up1_pass",
+        &pt.bloom_up1_view,
+        &resources.bloom_upsample_pipeline,
+        &pt.up1_bg,
+    );
+    // Pass 7: Tent upsample bloom_up1 + Mip 0 -> bloom_up0 (W/2 x H/2).
+    run_post_pass(
+        ctx.encoder,
+        "plugin_render_bloom_up0_pass",
+        &pt.bloom_up0_view,
+        &resources.bloom_upsample_pipeline,
+        &pt.up0_bg,
+    );
+    // Pass 8: Composite HDR + Multi-Mip Bloom -> ACES Filmic -> Vignette -> LDR pre-FXAA.
+    run_post_pass(
+        ctx.encoder,
+        "plugin_render_tonemap_composite_pass",
+        &pt.ldr_view,
+        &resources.tonemap_composite_pipeline,
+        &pt.composite_bg,
+    );
+    // Pass 9: Screen-Space FXAA 3.11 (or 1-tap passthrough when disabled) -> SDR shared surface.
+    run_post_pass(
+        ctx.encoder,
+        "plugin_render_fxaa_pass",
+        ctx.color_view,
+        &resources.fxaa_pipeline,
+        &pt.fxaa_bg,
+    );
 
     // Pass 7: Crisp SDR Editor Overlay (selected OBB / light markers / 3D Transform Gizmo).
     if prepared.debug_line_vertex_count > 0 || prepared.gizmo_visible {
@@ -1739,6 +1806,18 @@ mod tests {
         assert_eq!(compute_bloom_dimensions(1600, 900), (800, 450));
         assert_eq!(compute_bloom_dimensions(1, 1), (1, 1));
         assert_eq!(compute_bloom_dimensions(0, 0), (1, 1));
+        assert_eq!(
+            compute_bloom_pyramid_dimensions(1280, 720),
+            [(640, 360), (320, 180), (160, 90)]
+        );
+        assert_eq!(
+            compute_bloom_pyramid_dimensions(1600, 900),
+            [(800, 450), (400, 225), (200, 112)]
+        );
+        assert_eq!(
+            compute_bloom_pyramid_dimensions(2, 2),
+            [(1, 1), (1, 1), (1, 1)]
+        );
         assert_eq!(std::mem::size_of::<PostUniforms>(), 32);
     }
 }
