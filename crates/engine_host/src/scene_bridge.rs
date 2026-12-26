@@ -10,15 +10,15 @@ use engine_sdk::bevy_reflect::serde::TypedReflectSerializer;
 use engine_sdk::bevy_reflect::{PartialReflect, ReflectMut, ReflectRef, TypeRegistry};
 use engine_sdk::glam::{EulerRot, Quat, Vec3};
 use engine_sdk::{
-    AudioEmitter3D, Entity, MaterialPbr, MeshRendererInfo, NameLabel, ParentEntity, PointLight3D,
-    ReflectComponent, RigidBody3D, SkeletalAnimator, Transform3D, World, register_core_sdk_types,
-    ron,
+    AudioEmitter3D, Collider3D, Entity, MaterialPbr, MeshRendererInfo, NameLabel, ParentEntity,
+    PointLight3D, ReflectComponent, RigidBody3D, SkeletalAnimator, Transform3D, World,
+    register_core_sdk_types, ron,
 };
 
 use crate::picking::{camera_ray_from_uv, intersect_ray_obb};
 use crate::scene_io::{
-    AudioEmitterRecord, MaterialPbrRecord, PREFAB_FILE_VERSION, PointLightRecord, PrefabFile,
-    RigidBodyRecord, SCENE_FILE_VERSION, SceneEntityRecord, SceneFile, TransformRecord,
+    AudioEmitterRecord, ColliderRecord, MaterialPbrRecord, PREFAB_FILE_VERSION, PointLightRecord,
+    PrefabFile, RigidBodyRecord, SCENE_FILE_VERSION, SceneEntityRecord, SceneFile, TransformRecord,
 };
 
 const MAX_LOG_LINES: usize = 64;
@@ -156,6 +156,12 @@ impl SceneBridge {
                 }
                 "SkeletalAnimator"
             }
+            "Collider3D" => {
+                if world.get::<Collider3D>(entity).is_none() {
+                    world.entity_mut(entity).insert(Collider3D::default());
+                }
+                "Collider3D"
+            }
             other => return Err(format!("unsupported component kind: {other}")),
         };
         self.push_log(format!("Added component {canonical}"));
@@ -199,6 +205,10 @@ impl SceneBridge {
             "SkeletalAnimator" => {
                 world.entity_mut(entity).remove::<SkeletalAnimator>();
                 "SkeletalAnimator"
+            }
+            "Collider3D" => {
+                world.entity_mut(entity).remove::<Collider3D>();
+                "Collider3D"
             }
             other => return Err(format!("unsupported removable component kind: {other}")),
         };
@@ -489,7 +499,8 @@ impl SceneBridge {
                 "PointLight3D" => 3,
                 "ParentEntity" => 4,
                 "RigidBody3D" => 5,
-                "NameLabel" => 6,
+                "Collider3D" => 6,
+                "NameLabel" => 7,
                 "Health" => 7,
                 "Position" => 8,
                 "Velocity" => 9,
@@ -1070,6 +1081,13 @@ impl SceneBridge {
                 .get::<ParentEntity>(entity)
                 .map(|p| p.parent_name.trim().to_string())
                 .filter(|s| !s.is_empty());
+            let collider = world.get::<Collider3D>(entity).map(|c| ColliderRecord {
+                shape: c.shape.clone(),
+                half_extents: c.half_extents,
+                collision_layer: c.collision_layer,
+                collision_mask: c.collision_mask,
+                is_sensor: c.is_sensor,
+            });
             entities.push(SceneEntityRecord {
                 name,
                 kind: kind.to_string(),
@@ -1080,6 +1098,7 @@ impl SceneBridge {
                 mesh_asset,
                 point_light,
                 parent_name,
+                collider,
             });
         }
         SceneFile {
@@ -1173,6 +1192,24 @@ impl SceneBridge {
                     *dst = pl;
                 } else {
                     world.entity_mut(target).insert(pl);
+                }
+            }
+            if let Some(ref cr) = rec.collider {
+                let col = Collider3D {
+                    shape: cr.shape.clone(),
+                    half_extents: [
+                        cr.half_extents[0].max(0.05),
+                        cr.half_extents[1].max(0.05),
+                        cr.half_extents[2].max(0.05),
+                    ],
+                    collision_layer: cr.collision_layer,
+                    collision_mask: cr.collision_mask,
+                    is_sensor: cr.is_sensor,
+                };
+                if let Some(mut dst) = world.get_mut::<Collider3D>(target) {
+                    *dst = col;
+                } else {
+                    world.entity_mut(target).insert(col);
                 }
             }
             if let Some(ref pname) = rec.parent_name
@@ -1377,6 +1414,19 @@ impl SceneBridge {
                     intensity: plr.intensity.clamp(0.0, 100.0),
                     range: plr.range.clamp(0.1, 200.0),
                     enabled: plr.enabled,
+                });
+            }
+            if let Some(ref cr) = rec.collider {
+                world.entity_mut(ent).insert(Collider3D {
+                    shape: cr.shape.clone(),
+                    half_extents: [
+                        cr.half_extents[0].max(0.05),
+                        cr.half_extents[1].max(0.05),
+                        cr.half_extents[2].max(0.05),
+                    ],
+                    collision_layer: cr.collision_layer,
+                    collision_mask: cr.collision_mask,
+                    is_sensor: cr.is_sensor,
                 });
             }
             if let Some(ref old_parent) = rec.parent_name {

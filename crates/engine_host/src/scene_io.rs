@@ -51,6 +51,15 @@ pub struct PointLightRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColliderRecord {
+    pub shape: String,
+    pub half_extents: [f32; 3],
+    pub collision_layer: u32,
+    pub collision_mask: u32,
+    pub is_sensor: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneEntityRecord {
     pub name: String,
     pub kind: String,
@@ -65,6 +74,8 @@ pub struct SceneEntityRecord {
     pub point_light: Option<PointLightRecord>,
     #[serde(default)]
     pub parent_name: Option<String>,
+    #[serde(default)]
+    pub collider: Option<ColliderRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,6 +139,9 @@ fn validate_scene(scene: &SceneFile) -> Result<(), String> {
             if !pl.intensity.is_finite() || !pl.range.is_finite() {
                 return Err("non-finite float in point_light".to_string());
             }
+        }
+        if let Some(ref col) = ent.collider {
+            validate_vec3(col.half_extents, "collider.half_extents")?;
         }
     }
     Ok(())
@@ -234,6 +248,13 @@ mod tests {
                     mesh_asset: Some("builtin://cube_unit".to_string()),
                     point_light: None,
                     parent_name: None,
+                    collider: Some(ColliderRecord {
+                        shape: "box".to_string(),
+                        half_extents: [0.5, 0.5, 0.5],
+                        collision_layer: 0xFFFF_FFFF,
+                        collision_mask: 0xFFFF_FFFF,
+                        is_sensor: false,
+                    }),
                 },
                 SceneEntityRecord {
                     name: "GltfOrb_01".to_string(),
@@ -266,6 +287,7 @@ mod tests {
                     mesh_asset: Some("assets/meshes/pbr_icosphere.glb".to_string()),
                     point_light: None,
                     parent_name: Some("HeroCube_01".to_string()),
+                    collider: None,
                 },
                 SceneEntityRecord {
                     name: "PointLight_01".to_string(),
@@ -287,6 +309,7 @@ mod tests {
                         enabled: true,
                     }),
                     parent_name: None,
+                    collider: None,
                 },
             ],
         }

@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod assets_panel;
 mod bottom_panel;
 mod gizmo;
@@ -52,6 +54,7 @@ struct EditorCli {
     pipe_name: Option<String>,
     auto_verify_secs: Option<f32>,
     stress_resize_secs: Option<f32>,
+    auto_host: bool,
     width: f32,
     height: f32,
 }
@@ -71,6 +74,7 @@ impl EditorCli {
             .windows(2)
             .find(|w| w[0] == "--stress-resize")
             .and_then(|w| w[1].parse::<f32>().ok());
+        let auto_host = args.iter().any(|a| a == "--auto-host");
         let width = args
             .windows(2)
             .find(|w| w[0] == "--width")
@@ -86,8 +90,56 @@ impl EditorCli {
             pipe_name,
             auto_verify_secs,
             stress_resize_secs,
+            auto_host,
             width,
             height,
+        }
+    }
+}
+
+struct HostChildGuard(Option<std::process::Child>);
+
+impl Drop for HostChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn spawn_packaged_engine_host() -> HostChildGuard {
+    let Ok(exe_path) = env::current_exe() else {
+        return HostChildGuard(None);
+    };
+    let Some(exe_dir) = exe_path.parent() else {
+        return HostChildGuard(None);
+    };
+    let _ = env::set_current_dir(exe_dir);
+    let host_exe = exe_dir.join("engine_host.exe");
+    if !host_exe.exists() {
+        return HostChildGuard(None);
+    }
+    let mut cmd = std::process::Command::new(&host_exe);
+    cmd.args(["--render", "--physics"])
+        .current_dir(exe_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match cmd.spawn() {
+        Ok(child) => {
+            std::thread::sleep(Duration::from_millis(250));
+            HostChildGuard(Some(child))
+        }
+        Err(err) => {
+            eprintln!("[editor_gpui] Failed to spawn sibling engine_host.exe: {err}");
+            HostChildGuard(None)
         }
     }
 }
@@ -1118,6 +1170,11 @@ impl Render for EditorViewportApp {
 
 fn main() {
     let cli = EditorCli::parse();
+    let _host_guard = if cli.auto_host {
+        spawn_packaged_engine_host()
+    } else {
+        HostChildGuard(None)
+    };
     gpui_platform::application().run(move |cx: &mut App| {
         gpui_component::init(cx);
         let bounds = Bounds::centered(None, size(px(cli.width), px(cli.height)), cx);

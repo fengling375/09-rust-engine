@@ -80,6 +80,10 @@ pub struct EngineTelemetry {
     pub anim_joints: u32,
     #[serde(default)]
     pub anim_clips: Vec<String>,
+    #[serde(default)]
+    pub active_colliders: u32,
+    #[serde(default)]
+    pub last_raycast_hit: String,
 }
 
 fn default_true() -> bool {
@@ -258,6 +262,13 @@ pub enum EditorRequest {
     },
     SetAnimSpeed {
         speed: f32,
+    },
+    PhysicsRaycast {
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max_toi: f32,
+        layer_mask: u32,
+        include_sensors: bool,
     },
 }
 

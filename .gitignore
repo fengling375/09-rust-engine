@@ -25,3 +25,8 @@ desktop.ini
 docs/PROGRESS.md
 docs/progress-board/
 AGENTS.md
+
+# Local Windows installer artifacts & transient runtime caches
+/dist/
+/packaging/installer/target/
+/Microsoft/

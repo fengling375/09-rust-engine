@@ -219,6 +219,36 @@ impl Default for SkeletalAnimator {
     }
 }
 
+#[derive(Component, bevy_reflect::Reflect, Debug, Clone, PartialEq)]
+#[reflect(Component, Default)]
+pub struct Collider3D {
+    /// Supported shapes: `"sphere"`, `"box"`, `"capsule"`, `"trimesh"`
+    pub shape: String,
+    /// Shape dimensions:
+    /// - `"sphere"`: `[radius, 0.0, 0.0]`
+    /// - `"box"` / `"trimesh"`: `[hx, hy, hz]`
+    /// - `"capsule"`: `[half_height, radius, 0.0]`
+    pub half_extents: [f32; 3],
+    /// Collision membership layer bitmask (default: all bits).
+    pub collision_layer: u32,
+    /// Collision filter mask bitmask (default: all bits).
+    pub collision_mask: u32,
+    /// Non-solid trigger sensor flag.
+    pub is_sensor: bool,
+}
+
+impl Default for Collider3D {
+    fn default() -> Self {
+        Self {
+            shape: "box".to_string(),
+            half_extents: [0.5, 0.5, 0.5],
+            collision_layer: 0xFFFF_FFFF,
+            collision_mask: 0xFFFF_FFFF,
+            is_sensor: false,
+        }
+    }
+}
+
 pub fn register_core_sdk_types(reg: &mut bevy_reflect::TypeRegistry) {
     reg.register::<bool>();
     reg.register::<i32>();
@@ -238,6 +268,7 @@ pub fn register_core_sdk_types(reg: &mut bevy_reflect::TypeRegistry) {
     reg.register::<PointLight3D>();
     reg.register::<ParentEntity>();
     reg.register::<RigidBody3D>();
+    reg.register::<Collider3D>();
     reg.register::<AudioEmitter3D>();
     reg.register::<SkeletalAnimator>();
 }
@@ -256,6 +287,62 @@ pub struct PhysicsMetrics {
     pub steps: u64,
     pub bounces: u64,
     pub active_bodies: u32,
+    pub active_colliders: u32,
+    pub raycast_hits: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PhysicsRaycastRequest {
+    pub id: u64,
+    pub origin: [f32; 3],
+    pub direction: [f32; 3],
+    pub max_toi: f32,
+    pub layer_mask: u32,
+    pub include_sensors: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PhysicsRaycastHit {
+    pub request_id: u64,
+    pub hit: bool,
+    pub entity_bits: u64,
+    pub entity_name: String,
+    pub shape: String,
+    pub toi: f32,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+}
+
+#[derive(Resource, Default, Debug)]
+pub struct PhysicsRaycastQueue {
+    pub pending: Vec<PhysicsRaycastRequest>,
+    pub results: Vec<PhysicsRaycastHit>,
+    pub next_id: u64,
+    pub total_queries: u64,
+    pub total_hits: u64,
+}
+
+impl PhysicsRaycastQueue {
+    pub fn push_request(
+        &mut self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max_toi: f32,
+        layer_mask: u32,
+        include_sensors: bool,
+    ) -> u64 {
+        self.next_id = self.next_id.wrapping_add(1);
+        let id = self.next_id;
+        self.pending.push(PhysicsRaycastRequest {
+            id,
+            origin,
+            direction,
+            max_toi,
+            layer_mask,
+            include_sensors,
+        });
+        id
+    }
 }
 
 #[derive(Resource, Debug, Clone)]

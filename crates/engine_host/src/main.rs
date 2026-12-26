@@ -177,6 +177,7 @@ impl EngineHost {
         world.insert_resource(Messages::<PlaySoundMessage>::default());
         world.insert_resource(AudioMetrics::default());
         world.insert_resource(PhysicsMetrics::default());
+        world.insert_resource(PhysicsRaycastQueue::default());
         world.insert_resource(SpatialAudioTelemetry::default());
         world.insert_resource(SpatialAudioBuffer::default());
         world.insert_resource(PanicTrigger::default());
@@ -1178,6 +1179,20 @@ impl EngineHost {
             anim_playing: self.anim_player.playing,
             anim_joints: self.anim_player.joint_count() as u32,
             anim_clips: self.anim_player.clip_names(),
+            active_colliders: self.world.resource::<PhysicsMetrics>().active_colliders,
+            last_raycast_hit: self
+                .world
+                .resource::<PhysicsRaycastQueue>()
+                .results
+                .last()
+                .map(|h| {
+                    if h.hit {
+                        format!("{} ({}) @{:.2}", h.entity_name, h.shape, h.toi)
+                    } else {
+                        "MISS".to_string()
+                    }
+                })
+                .unwrap_or_else(|| "NONE".to_string()),
         };
 
         if let Ok(mut guard) = ipc.shared_state.lock() {
@@ -1544,6 +1559,23 @@ impl EngineHost {
                         eprintln!("[engine_host] SetAnimSpeed error: {e}");
                     }
                 }
+                EditorRequest::PhysicsRaycast {
+                    origin,
+                    direction,
+                    max_toi,
+                    layer_mask,
+                    include_sensors,
+                } => {
+                    let id = self.world.resource_mut::<PhysicsRaycastQueue>().push_request(
+                        origin,
+                        direction,
+                        max_toi,
+                        layer_mask,
+                        include_sensors,
+                    );
+                    self.scene_bridge
+                        .push_log(format!("Queued physics raycast #{id}"));
+                }
                 EditorRequest::Ping | EditorRequest::GetState => {}
             }
         }
@@ -1691,7 +1723,7 @@ impl EngineHost {
         let parented_count = self.scene_bridge.parented_entities_count(&self.world);
         let play_str = if self.is_playing { "play" } else { "edit" };
         println!(
-            "[STATUS] tick={tick} pos0=({:.1},{:.1}) reloads={} workers_seen={} audio_played={} audio_buf_len={} logic={} audio={} physics={physics_name} phys_steps={} phys_bounces={} spatial_audio={spatial_name} spatial_frames={} spatial_voices={} spatial_db={:.1} spatial_dev={} spatial_dev_frames={} featured_entities={} selected={selected_name} parented_entities={parented_count} play_mode={play_str}",
+            "[STATUS] tick={tick} pos0=({:.1},{:.1}) reloads={} workers_seen={} audio_played={} audio_buf_len={} logic={} audio={} physics={physics_name} phys_steps={} phys_bounces={} spatial_audio={spatial_name} spatial_frames={} spatial_voices={} spatial_db={:.1} spatial_dev={} spatial_dev_frames={} featured_entities={} selected={selected_name} parented_entities={parented_count} play_mode={play_str} colliders={} raycast_hits={}",
             pos.x,
             pos.y,
             self.reload_count,
@@ -1707,7 +1739,9 @@ impl EngineHost {
             sp_tel.last_peak_db,
             if sp_tel.device_active { "on" } else { "off" },
             sp_tel.device_frames_played,
-            self.scene_bridge.featured_count()
+            self.scene_bridge.featured_count(),
+            phys.active_colliders,
+            phys.raycast_hits
         );
     }
 
@@ -2452,6 +2486,108 @@ fn run_script_mode(host: &mut EngineHost) {
                     }
                 } else {
                     println!("[ERR] set_anim_speed expects: set_anim_speed <speed>");
+                }
+            }
+            "set_collider" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if parts.len() >= 5 {
+                    let ent_name = parts[0];
+                    let shape = parts[1].to_ascii_lowercase();
+                    let hx = parts[2].parse::<f32>().unwrap_or(0.5).max(0.05);
+                    let hy = parts[3].parse::<f32>().unwrap_or(0.5).max(0.05);
+                    let hz = parts[4].parse::<f32>().unwrap_or(0.5).max(0.05);
+                    let layer = parts
+                        .get(5)
+                        .and_then(|s| {
+                            if let Some(hex) = s.strip_prefix("0x") {
+                                u32::from_str_radix(hex, 16).ok()
+                            } else {
+                                s.parse::<u32>().ok()
+                            }
+                        })
+                        .unwrap_or(0xFFFF_FFFF);
+                    let is_sensor = parts
+                        .get(6)
+                        .is_some_and(|s| matches!(*s, "on" | "true" | "1" | "sensor"));
+                    if let Some(ent) = host.scene_bridge.find_featured_by_name(&host.world, ent_name) {
+                        host.world.entity_mut(ent).insert(Collider3D {
+                            shape: shape.clone(),
+                            half_extents: [hx, hy, hz],
+                            collision_layer: layer,
+                            collision_mask: 0xFFFF_FFFF,
+                            is_sensor,
+                        });
+                        host.scene_bridge.dirty = true;
+                        println!("[OK] set_collider entity={ent_name} shape={shape} ext=({hx:.2},{hy:.2},{hz:.2}) layer=0x{layer:x} sensor={is_sensor}");
+                    } else {
+                        println!("[ERR] set_collider: entity '{ent_name}' not found");
+                    }
+                } else {
+                    println!("[ERR] set_collider expects: set_collider <entity> <sphere|box|capsule|trimesh> <hx> <hy> <hz> [layer] [sensor]");
+                }
+            }
+            "raycast" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if parts.len() >= 6 {
+                    let origin = [
+                        parts[0].parse::<f32>().unwrap_or(0.0),
+                        parts[1].parse::<f32>().unwrap_or(0.0),
+                        parts[2].parse::<f32>().unwrap_or(0.0),
+                    ];
+                    let dir = [
+                        parts[3].parse::<f32>().unwrap_or(0.0),
+                        parts[4].parse::<f32>().unwrap_or(0.0),
+                        parts[5].parse::<f32>().unwrap_or(-1.0),
+                    ];
+                    let max_toi = parts.get(6).and_then(|s| s.parse::<f32>().ok()).unwrap_or(50.0);
+                    let layer_mask = parts
+                        .get(7)
+                        .and_then(|s| {
+                            if let Some(hex) = s.strip_prefix("0x") {
+                                u32::from_str_radix(hex, 16).ok()
+                            } else {
+                                s.parse::<u32>().ok()
+                            }
+                        })
+                        .unwrap_or(0xFFFF_FFFF);
+                    let include_sensors = parts
+                        .get(8)
+                        .is_some_and(|s| matches!(*s, "on" | "true" | "1" | "sensors"));
+                    let req_id = host.world.resource_mut::<PhysicsRaycastQueue>().push_request(
+                        origin,
+                        dir,
+                        max_toi,
+                        layer_mask,
+                        include_sensors,
+                    );
+                    let _ = host.step_frame();
+                    if let Some(hit) = host
+                        .world
+                        .resource::<PhysicsRaycastQueue>()
+                        .results
+                        .iter()
+                        .rev()
+                        .find(|r| r.request_id == req_id)
+                    {
+                        println!(
+                            "[RAYCAST] id={} hit={} entity={} shape={} toi={:.3} pt=({:.2},{:.2},{:.2}) n=({:.2},{:.2},{:.2})",
+                            hit.request_id,
+                            hit.hit,
+                            hit.entity_name,
+                            hit.shape,
+                            hit.toi,
+                            hit.point[0],
+                            hit.point[1],
+                            hit.point[2],
+                            hit.normal[0],
+                            hit.normal[1],
+                            hit.normal[2]
+                        );
+                    } else {
+                        println!("[RAYCAST] id={req_id} hit=false entity=NONE shape=none");
+                    }
+                } else {
+                    println!("[ERR] raycast expects: raycast <ox> <oy> <oz> <dx> <dy> <dz> [max_toi] [layer_mask] [include_sensors]");
                 }
             }
             "panic_test" => {

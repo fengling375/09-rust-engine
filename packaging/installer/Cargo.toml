@@ -1,0 +1,12 @@
+[package]
+name = "engine_installer"
+version = "0.6.0"
+edition = "2024"
+
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

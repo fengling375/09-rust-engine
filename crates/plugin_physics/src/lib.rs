@@ -1,5 +1,9 @@
 //! Hot-pluggable physics plugin (`L1`, cdylib + rlib for ADR-005 static-link) backed by `rapier3d`.
-//! Drafted via `agent-cast` (`Kimi-K3.2-Flash`), audited & ABI-aligned by Orchestrator.
+//!
+//! Phase 6B:
+//! - Multi-collider shapes (`sphere`, `box`, `capsule`, `trimesh`) via reflected `Collider3D`
+//! - Collision layer/mask filtering (`InteractionGroups`) & trigger sensors (`is_sensor`)
+//! - Unified physics raycast API via `PhysicsRaycastQueue` (Rapier3D `QueryPipeline`)
 //!
 //! All Rapier-owned state lives in this plugin's own static `PHYSICS_STATE` and is
 //! fully dropped in `on_unload`, so unloading the dynamic library never leaves
@@ -14,6 +18,112 @@ use rapier3d::prelude::*;
 const FIXED_DT: f32 = 1.0 / 60.0;
 const BOUNCE_COOLDOWN_TICKS: u32 = 4;
 
+#[derive(Debug, Clone, PartialEq)]
+struct ColliderSpec {
+    shape: String,
+    half_extents: [f32; 3],
+    collision_layer: u32,
+    collision_mask: u32,
+    is_sensor: bool,
+    restitution: f32,
+}
+
+impl ColliderSpec {
+    fn from_components(rb: Option<&RigidBody3D>, col: Option<&Collider3D>) -> Self {
+        let restitution = rb.map(|r| r.restitution.clamp(0.0, 0.98)).unwrap_or(0.5);
+        if let Some(c) = col {
+            Self {
+                shape: c.shape.trim().to_ascii_lowercase(),
+                half_extents: [
+                    c.half_extents[0].max(0.05),
+                    c.half_extents[1].max(0.05),
+                    c.half_extents[2].max(0.05),
+                ],
+                collision_layer: c.collision_layer,
+                collision_mask: c.collision_mask,
+                is_sensor: c.is_sensor,
+                restitution,
+            }
+        } else {
+            let radius = rb.map(|r| r.radius.max(0.05)).unwrap_or(0.5);
+            Self {
+                shape: "sphere".to_string(),
+                half_extents: [radius, radius, radius],
+                collision_layer: 0xFFFF_FFFF,
+                collision_mask: 0xFFFF_FFFF,
+                is_sensor: false,
+                restitution,
+            }
+        }
+    }
+}
+
+fn build_unit_box_trimesh(hx: f32, hy: f32, hz: f32) -> (Vec<Vector>, Vec<[u32; 3]>) {
+    let verts = vec![
+        Vector::new(-hx, -hy, -hz),
+        Vector::new(hx, -hy, -hz),
+        Vector::new(hx, hy, -hz),
+        Vector::new(-hx, hy, -hz),
+        Vector::new(-hx, -hy, hz),
+        Vector::new(hx, -hy, hz),
+        Vector::new(hx, hy, hz),
+        Vector::new(-hx, hy, hz),
+    ];
+    let indices = vec![
+        // -Z
+        [0, 2, 1],
+        [0, 3, 2],
+        // +Z
+        [4, 5, 6],
+        [4, 6, 7],
+        // -X
+        [0, 4, 7],
+        [0, 7, 3],
+        // +X
+        [1, 2, 6],
+        [1, 6, 5],
+        // -Y
+        [0, 1, 5],
+        [0, 5, 4],
+        // +Y
+        [3, 7, 6],
+        [3, 6, 2],
+    ];
+    (verts, indices)
+}
+
+fn build_rapier_collider(spec: &ColliderSpec, user_data: u128) -> Collider {
+    let builder = match spec.shape.as_str() {
+        "box" | "cuboid" => {
+            ColliderBuilder::cuboid(spec.half_extents[0], spec.half_extents[1], spec.half_extents[2])
+        }
+        "capsule" => {
+            ColliderBuilder::capsule_y(spec.half_extents[0], spec.half_extents[1])
+        }
+        "trimesh" => {
+            let (verts, indices) =
+                build_unit_box_trimesh(spec.half_extents[0], spec.half_extents[1], spec.half_extents[2]);
+            ColliderBuilder::trimesh(verts, indices)
+                .unwrap_or_else(|_| ColliderBuilder::cuboid(spec.half_extents[0], spec.half_extents[1], spec.half_extents[2]))
+        }
+        _ => ColliderBuilder::ball(spec.half_extents[0]),
+    };
+
+    let groups = InteractionGroups::new(
+        Group::from_bits_truncate(spec.collision_layer),
+        Group::from_bits_truncate(spec.collision_mask),
+        InteractionTestMode::And,
+    );
+
+    builder
+        .restitution(spec.restitution)
+        .restitution_combine_rule(CoefficientCombineRule::Max)
+        .collision_groups(groups)
+        .sensor(spec.is_sensor)
+        .user_data(user_data)
+        .build()
+}
+
 struct RapierWorldState {
     pipeline: PhysicsPipeline,
     islands: IslandManager,
@@ -26,6 +136,9 @@ struct RapierWorldState {
     bodies: RigidBodySet,
     colliders: ColliderSet,
     handles: HashMap<u64, RigidBodyHandle>,
+    collider_handles: HashMap<u64, ColliderHandle>,
+    collider_specs: HashMap<u64, ColliderSpec>,
+    entity_names: HashMap<u64, String>,
     last_synced_pos: HashMap<u64, [f32; 3]>,
     prev_vy: HashMap<u64, f32>,
     bounce_cooldown: HashMap<u64, u32>,
@@ -47,6 +160,9 @@ impl Default for RapierWorldState {
             bodies: RigidBodySet::new(),
             colliders: ColliderSet::new(),
             handles: HashMap::new(),
+            collider_handles: HashMap::new(),
+            collider_specs: HashMap::new(),
+            entity_names: HashMap::new(),
             last_synced_pos: HashMap::new(),
             prev_vy: HashMap::new(),
             bounce_cooldown: HashMap::new(),
@@ -75,22 +191,23 @@ impl RapierWorldState {
             .translation(Vector::new(0.0, floor_y - 0.5, 0.0))
             .restitution(0.9)
             .restitution_combine_rule(CoefficientCombineRule::Max)
+            .user_data(0)
             .build();
         self.ground_handle = Some(self.colliders.insert(ground));
         self.ground_floor_y = floor_y;
     }
 
-    fn remove_stale_bodies(&mut self, active_keys: &HashSet<u64>) {
+    fn remove_stale_entities(&mut self, active_keys: &HashSet<u64>) {
         let stale: Vec<u64> = self
-            .handles
+            .collider_handles
             .keys()
             .copied()
             .filter(|k| !active_keys.contains(k))
             .collect();
         for key in stale {
-            if let Some(handle) = self.handles.remove(&key) {
+            if let Some(body_h) = self.handles.remove(&key) {
                 self.bodies.remove(
-                    handle,
+                    body_h,
                     &mut self.islands,
                     &mut self.colliders,
                     &mut self.impulse_joints,
@@ -98,10 +215,129 @@ impl RapierWorldState {
                     &mut self.soft_bodies,
                     true,
                 );
+                self.collider_handles.remove(&key);
+            } else if let Some(col_h) = self.collider_handles.remove(&key) {
+                self.colliders.remove(
+                    col_h,
+                    &mut self.islands,
+                    &mut self.bodies,
+                    &mut self.soft_bodies,
+                    true,
+                );
             }
+            self.collider_specs.remove(&key);
+            self.entity_names.remove(&key);
             self.last_synced_pos.remove(&key);
             self.prev_vy.remove(&key);
             self.bounce_cooldown.remove(&key);
+        }
+    }
+
+    fn replace_entity_collider(&mut self, key: u64, pos: [f32; 3], spec: ColliderSpec) {
+        if let Some(old_col) = self.collider_handles.remove(&key) {
+            self.colliders.remove(
+                old_col,
+                &mut self.islands,
+                &mut self.bodies,
+                &mut self.soft_bodies,
+                true,
+            );
+        }
+        let mut col = build_rapier_collider(&spec, key as u128);
+        let col_h = if let Some(&body_h) = self.handles.get(&key) {
+            self.colliders
+                .insert_with_parent(col, body_h, &mut self.bodies)
+        } else {
+            col.set_translation(Vector::new(pos[0], pos[1], pos[2]));
+            self.colliders.insert(col)
+        };
+        self.collider_handles.insert(key, col_h);
+        self.collider_specs.insert(key, spec);
+    }
+
+    fn cast_ray(&self, req: &PhysicsRaycastRequest) -> PhysicsRaycastHit {
+        let dir_v = Vector::new(req.direction[0], req.direction[1], req.direction[2]);
+        let dir_len = dir_v.length();
+        if !dir_len.is_finite() || dir_len < 1e-6 {
+            return PhysicsRaycastHit {
+                request_id: req.id,
+                hit: false,
+                entity_bits: 0,
+                entity_name: "NONE".to_string(),
+                shape: "none".to_string(),
+                toi: 0.0,
+                point: [0.0; 3],
+                normal: [0.0, 1.0, 0.0],
+            };
+        }
+        let dir_norm = dir_v / dir_len;
+        let ray = Ray::new(
+            Vector::new(req.origin[0], req.origin[1], req.origin[2]),
+            dir_norm,
+        );
+        let mut filter = QueryFilter::default().groups(InteractionGroups::new(
+            Group::ALL,
+            Group::from_bits_truncate(req.layer_mask),
+            InteractionTestMode::And,
+        ));
+        if !req.include_sensors {
+            filter = filter.exclude_sensors();
+        }
+        let query_pipeline = self.broad_phase.as_query_pipeline(
+            self.narrow_phase.query_dispatcher(),
+            &self.bodies,
+            &self.colliders,
+            filter,
+        );
+
+        if let Some((col_h, intersection)) =
+            query_pipeline.cast_ray_and_get_normal(&ray, req.max_toi.max(0.01), true)
+        {
+            let toi = intersection.time_of_impact;
+            let hit_pt = ray.point_at(toi);
+            let n = intersection.normal;
+            let user_bits = self
+                .colliders
+                .get(col_h)
+                .map(|c| c.user_data as u64)
+                .unwrap_or(0);
+            let entity_name = if user_bits == 0 {
+                "GroundPlane".to_string()
+            } else {
+                self.entity_names
+                    .get(&user_bits)
+                    .cloned()
+                    .unwrap_or_else(|| format!("Entity_{user_bits}"))
+            };
+            let shape = if user_bits == 0 {
+                "box".to_string()
+            } else {
+                self.collider_specs
+                    .get(&user_bits)
+                    .map(|s| s.shape.clone())
+                    .unwrap_or_else(|| "sphere".to_string())
+            };
+            PhysicsRaycastHit {
+                request_id: req.id,
+                hit: true,
+                entity_bits: user_bits,
+                entity_name,
+                shape,
+                toi,
+                point: [hit_pt.x, hit_pt.y, hit_pt.z],
+                normal: [n.x, n.y, n.z],
+            }
+        } else {
+            PhysicsRaycastHit {
+                request_id: req.id,
+                hit: false,
+                entity_bits: 0,
+                entity_name: "NONE".to_string(),
+                shape: "none".to_string(),
+                toi: 0.0,
+                point: [0.0; 3],
+                normal: [0.0, 1.0, 0.0],
+            }
         }
     }
 }
@@ -109,23 +345,35 @@ impl RapierWorldState {
 static PHYSICS_STATE: Mutex<Option<RapierWorldState>> = Mutex::new(None);
 
 fn step_rigid_bodies_system(
-    mut query: Query<(Entity, &mut Transform3D, &mut RigidBody3D)>,
+    mut dynamic_query: Query<(
+        Entity,
+        &mut Transform3D,
+        &mut RigidBody3D,
+        Option<&Collider3D>,
+        Option<&NameLabel>,
+    )>,
+    static_collider_query: Query<
+        (Entity, &Transform3D, &Collider3D, Option<&NameLabel>),
+        Without<RigidBody3D>,
+    >,
     mut metrics: ResMut<PhysicsMetrics>,
+    mut raycast_queue: Option<ResMut<PhysicsRaycastQueue>>,
     mut sound_writer: MessageWriter<PlaySoundMessage>,
 ) {
     let mut guard = PHYSICS_STATE.lock().unwrap_or_else(|e| e.into_inner());
     let state = guard.get_or_insert_with(RapierWorldState::default);
 
-    let mut active: u32 = 0;
+    let mut active_bodies: u32 = 0;
     let mut gravity_y = -9.81_f32;
     let mut tracked_this_tick: HashSet<u64> = HashSet::new();
 
-    for (entity, tf, rb) in query.iter() {
+    // 1. Sync dynamic rigid bodies (with optional custom Collider3D).
+    for (entity, tf, rb, col_opt, name_opt) in dynamic_query.iter() {
         if !rb.enabled {
             continue;
         }
-        active += 1;
-        if active == 1 {
+        active_bodies += 1;
+        if active_bodies == 1 {
             gravity_y = if rb.gravity > 0.0 {
                 -rb.gravity
             } else {
@@ -136,8 +384,22 @@ fn step_rigid_bodies_system(
 
         let key = entity.to_bits();
         tracked_this_tick.insert(key);
+        if let Some(n) = name_opt {
+            state.entity_names.insert(key, n.0.clone());
+        }
+        let spec = ColliderSpec::from_components(Some(rb), col_opt);
 
         if !state.handles.contains_key(&key) {
+            // If entity previously existed as a static collider, remove that standalone collider first.
+            if let Some(old_col) = state.collider_handles.remove(&key) {
+                state.colliders.remove(
+                    old_col,
+                    &mut state.islands,
+                    &mut state.bodies,
+                    &mut state.soft_bodies,
+                    true,
+                );
+            }
             let body = RigidBodyBuilder::dynamic()
                 .translation(Vector::new(
                     tf.translation[0],
@@ -148,16 +410,12 @@ fn step_rigid_bodies_system(
                 .ccd_enabled(true)
                 .build();
             let handle = state.bodies.insert(body);
-            let collider = ColliderBuilder::ball(rb.radius.max(0.05))
-                .restitution(rb.restitution.clamp(0.0, 0.98))
-                .restitution_combine_rule(CoefficientCombineRule::Max)
-                .build();
-            state
-                .colliders
-                .insert_with_parent(collider, handle, &mut state.bodies);
             state.handles.insert(key, handle);
+            state.replace_entity_collider(key, tf.translation, spec);
             state.last_synced_pos.insert(key, tf.translation);
             state.prev_vy.insert(key, rb.velocity[1]);
+        } else if state.collider_specs.get(&key) != Some(&spec) {
+            state.replace_entity_collider(key, tf.translation, spec);
         }
 
         let handle = state.handles[&key];
@@ -189,8 +447,45 @@ fn step_rigid_bodies_system(
         }
     }
 
-    state.remove_stale_bodies(&tracked_this_tick);
+    // 2. Sync static / sensor collider-only entities (no RigidBody3D).
+    for (entity, tf, col, name_opt) in static_collider_query.iter() {
+        let key = entity.to_bits();
+        tracked_this_tick.insert(key);
+        if let Some(n) = name_opt {
+            state.entity_names.insert(key, n.0.clone());
+        }
+        // If entity previously had a dynamic body that was removed, clean up the body first.
+        if let Some(old_body) = state.handles.remove(&key) {
+            state.bodies.remove(
+                old_body,
+                &mut state.islands,
+                &mut state.colliders,
+                &mut state.impulse_joints,
+                &mut state.multibody_joints,
+                &mut state.soft_bodies,
+                true,
+            );
+            state.collider_handles.remove(&key);
+            state.collider_specs.remove(&key);
+        }
+        let spec = ColliderSpec::from_components(None, Some(col));
+        if state.collider_specs.get(&key) != Some(&spec) || !state.collider_handles.contains_key(&key)
+        {
+            state.replace_entity_collider(key, tf.translation, spec);
+        } else if let Some(&col_h) = state.collider_handles.get(&key)
+            && let Some(c) = state.colliders.get_mut(col_h)
+        {
+            c.set_translation(Vector::new(
+                tf.translation[0],
+                tf.translation[1],
+                tf.translation[2],
+            ));
+        }
+    }
 
+    state.remove_stale_entities(&tracked_this_tick);
+
+    // 3. Step Rapier3D physics pipeline.
     let params = IntegrationParameters {
         dt: FIXED_DT,
         ..Default::default()
@@ -212,7 +507,8 @@ fn step_rigid_bodies_system(
         &(),
     );
 
-    for (entity, mut tf, mut rb) in query.iter_mut() {
+    // 4. Write back dynamic transforms & emit bounce audio messages.
+    for (entity, mut tf, mut rb, _, _) in dynamic_query.iter_mut() {
         if !rb.enabled {
             continue;
         }
@@ -244,8 +540,29 @@ fn step_rigid_bodies_system(
         }
     }
 
+    // 5. Execute queued unified physics raycasts against the updated broad-phase.
+    if let Some(ref mut queue) = raycast_queue
+        && !queue.pending.is_empty()
+    {
+        let pending = std::mem::take(&mut queue.pending);
+        for req in pending {
+            let hit = state.cast_ray(&req);
+            queue.total_queries += 1;
+            if hit.hit {
+                queue.total_hits += 1;
+                metrics.raycast_hits += 1;
+            }
+            queue.results.push(hit);
+        }
+        if queue.results.len() > 64 {
+            let drain = queue.results.len() - 64;
+            queue.results.drain(0..drain);
+        }
+    }
+
     metrics.steps += 1;
-    metrics.active_bodies = active;
+    metrics.active_bodies = active_bodies;
+    metrics.active_colliders = state.collider_handles.len() as u32;
 }
 
 #[inline(never)]
@@ -269,7 +586,7 @@ extern "C-unwind" fn register_types(_registry: &mut bevy_reflect::TypeRegistry) 
 #[inline(never)]
 extern "C-unwind" fn on_load(_world: &mut World) {
     *PHYSICS_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    println!("[plugin_physics] Loaded (rapier3d fixed dt=1/60s)");
+    println!("[plugin_physics] Loaded (rapier3d fixed dt=1/60s, multi-collider + raycast)");
 }
 
 #[inline(never)]
@@ -306,11 +623,17 @@ pub unsafe extern "C-unwind" fn engine_plugin_entry() -> PluginVTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    // Serialize unit tests since PHYSICS_STATE is a process-global static.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn rapier_gravity_fall_bounce_and_unload_cleanup() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut world = World::new();
         world.insert_resource(PhysicsMetrics::default());
+        world.insert_resource(PhysicsRaycastQueue::default());
         world.insert_resource(bevy_ecs::message::Messages::<PlaySoundMessage>::default());
 
         on_load(&mut world);
@@ -357,6 +680,115 @@ mod tests {
         );
         let bounces = world.resource::<PhysicsMetrics>().bounces;
         assert!(bounces >= 1, "expected at least 1 bounce, got {bounces}");
+
+        on_unload(&mut world);
+        assert!(PHYSICS_STATE.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn multi_collider_shapes_and_layer_filtered_raycast() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut world = World::new();
+        world.insert_resource(PhysicsMetrics::default());
+        world.insert_resource(PhysicsRaycastQueue::default());
+        world.insert_resource(bevy_ecs::message::Messages::<PlaySoundMessage>::default());
+
+        on_load(&mut world);
+        let mut schedule = Schedule::default();
+        register_systems(&mut schedule);
+
+        // Layer 1 (0x01): Box at x=0, z=0
+        world.spawn((
+            NameLabel("BoxWall".to_string()),
+            Transform3D {
+                translation: [0.0, 1.0, 0.0],
+                ..Default::default()
+            },
+            Collider3D {
+                shape: "box".to_string(),
+                half_extents: [0.5, 0.5, 0.5],
+                collision_layer: 0x01,
+                collision_mask: 0xFFFF_FFFF,
+                is_sensor: false,
+            },
+        ));
+        // Layer 2 (0x02): Capsule at x=3, z=0
+        world.spawn((
+            NameLabel("CapsulePillar".to_string()),
+            Transform3D {
+                translation: [3.0, 1.0, 0.0],
+                ..Default::default()
+            },
+            Collider3D {
+                shape: "capsule".to_string(),
+                half_extents: [0.6, 0.4, 0.0],
+                collision_layer: 0x02,
+                collision_mask: 0xFFFF_FFFF,
+                is_sensor: false,
+            },
+        ));
+        // Layer 4 (0x04): TriMesh at x=6, z=0
+        world.spawn((
+            NameLabel("TriMeshBlock".to_string()),
+            Transform3D {
+                translation: [6.0, 1.0, 0.0],
+                ..Default::default()
+            },
+            Collider3D {
+                shape: "trimesh".to_string(),
+                half_extents: [0.5, 0.5, 0.5],
+                collision_layer: 0x04,
+                collision_mask: 0xFFFF_FFFF,
+                is_sensor: false,
+            },
+        ));
+        // Layer 8 (0x08): Trigger sensor at x=-3, z=0
+        world.spawn((
+            NameLabel("TriggerZone".to_string()),
+            Transform3D {
+                translation: [-3.0, 1.0, 0.0],
+                ..Default::default()
+            },
+            Collider3D {
+                shape: "box".to_string(),
+                half_extents: [0.5, 0.5, 0.5],
+                collision_layer: 0x08,
+                collision_mask: 0xFFFF_FFFF,
+                is_sensor: true,
+            },
+        ));
+
+        // Step once to populate Rapier broad-phase.
+        schedule.run(&mut world);
+        assert_eq!(world.resource::<PhysicsMetrics>().active_colliders, 4);
+
+        {
+            let mut q = world.resource_mut::<PhysicsRaycastQueue>();
+            // 1. Hit BoxWall on layer 0x01
+            q.push_request([0.0, 1.0, 4.0], [0.0, 0.0, -1.0], 20.0, 0x01, false);
+            // 2. Hit CapsulePillar on layer 0x02
+            q.push_request([3.0, 1.0, 4.0], [0.0, 0.0, -1.0], 20.0, 0x02, false);
+            // 3. Hit TriMeshBlock on layer 0x04
+            q.push_request([6.0, 1.0, 4.0], [0.0, 0.0, -1.0], 20.0, 0x04, false);
+            // 4. Exclude sensor -> miss TriggerZone
+            q.push_request([-3.0, 1.0, 4.0], [0.0, 0.0, -1.0], 20.0, 0x08, false);
+            // 5. Include sensor -> hit TriggerZone
+            q.push_request([-3.0, 1.0, 4.0], [0.0, 0.0, -1.0], 20.0, 0x08, true);
+            // 6. Wrong layer mask on BoxWall -> miss
+            q.push_request([0.0, 1.0, 4.0], [0.0, 0.0, -1.0], 20.0, 0x02, false);
+        }
+
+        schedule.run(&mut world);
+        let q = world.resource::<PhysicsRaycastQueue>();
+        assert_eq!(q.results.len(), 6);
+        assert!(q.results[0].hit && q.results[0].entity_name == "BoxWall" && q.results[0].shape == "box");
+        assert!((q.results[0].toi - 3.5).abs() < 0.05);
+        assert!(q.results[1].hit && q.results[1].entity_name == "CapsulePillar" && q.results[1].shape == "capsule");
+        assert!(q.results[2].hit && q.results[2].entity_name == "TriMeshBlock" && q.results[2].shape == "trimesh");
+        assert!(!q.results[3].hit, "sensor should be excluded when include_sensors=false");
+        assert!(q.results[4].hit && q.results[4].entity_name == "TriggerZone");
+        assert!(!q.results[5].hit, "layer mask 0x02 should not hit layer 0x01 box");
+        assert_eq!(world.resource::<PhysicsMetrics>().raycast_hits, 4);
 
         on_unload(&mut world);
         assert!(PHYSICS_STATE.lock().unwrap().is_none());

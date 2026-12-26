@@ -558,15 +558,22 @@ fn readonly_row(label: &str, value: String) -> AnyElement {
 fn is_removable_component(short_name: &str) -> bool {
     matches!(
         short_name,
-        "MaterialPbr" | "PointLight3D" | "RigidBody3D" | "AudioEmitter3D" | "ParentEntity"
+        "MaterialPbr"
+            | "PointLight3D"
+            | "RigidBody3D"
+            | "Collider3D"
+            | "AudioEmitter3D"
+            | "ParentEntity"
+            | "SkeletalAnimator"
     )
 }
 
 fn render_add_component_strip(entity_bits: u64, tx: &Sender<EditorRequest>) -> AnyElement {
-    const ADDABLE: [(&str, &str); 6] = [
+    const ADDABLE: [(&str, &str); 7] = [
         ("+Mat", "MaterialPbr"),
         ("+Light", "PointLight3D"),
         ("+Phys", "RigidBody3D"),
+        ("+Col", "Collider3D"),
         ("+Audio", "AudioEmitter3D"),
         ("+Parent", "ParentEntity"),
         ("+Anim", "SkeletalAnimator"),
