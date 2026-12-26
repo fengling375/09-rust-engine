@@ -1,0 +1,155 @@
+{
+  "name": "assets/36e420d6bdb0420c9134c0a2810d8675",
+  "designSystem": {
+    "displayName": "Rust Engine Editor",
+    "styleGuidelines": "## Brand & Style\n\nThis design system is built for a high-density, dark matte Digital Content Creation (DCC) environment. Its personality is surgical, restrained, and distraction-free, engineered for game developers, technical artists, and engine programmers who spend hours inside complex viewports, scene hierarchies, and property inspectors.\n\nThe visual language combines **Minimalism** with **Modern** tooling ergonomics:\n- **Matte Charcoal Surfaces:** Low-luminance, neutral dark surfaces eliminate eye strain and ensure 3D viewports, shaders, and color-critical assets remain the sole visual focal point.\n- **Hairline Precision:** Razor-sharp 1px dividers define structural boundaries without heavy chrome or wasted pixels.\n- **Zero Ornamentation:** There are no neon glows, no marketing gradients, and no bloated cards. Every pixel serves data density, legibility, and immediate manipulation.\n\n## Layout & Spacing\n\nThe layout uses a **fluid dockable grid** engineered to maximize viewport real estate while keeping inspector and outliner panels tightly packed.\n\n- **Workspace Grid:** Panels dock edge-to-edge on a fluid canvas separated by `4px` (`gutter`) splitters. Outer window framing uses `8px` (`margin`) or `0px` when maximized.\n- **High-Density Rhythm:** Component padding and element gaps rely on a compressed scale (`2px` to `16px`). Inspector rows use `2px` (`space-xs`) vertical gaps and `4px` (`space-sm`) internal padding, while distinct component groups separate by `8px` (`space-md`) to `12px` (`space-lg`).\n- **Responsive Adaptation:** On narrower desktop windows or split-screen layouts, side panels collapse into icon-only rails or tabbed drawers, preserving the central 3D viewport at all times.\n\n## Elevation & Depth\n\nHierarchy is communicated through **tonal layers** and **low-contrast 1px hairline dividers**, avoiding heavy drop shadows or glowing effects.\n\n- **Docked Surfaces:** Docked panels (`#1B1C20`) sit flush against the base canvas (`#141518`) separated by crisp `1px` borders (`#2A2D35`).\n- **Interactive Controls:** Inputs, dropdowns, and buttons step up to `#23252B` to signal interactivity without visual noise.\n- **Floating Overlays:** Only transient overlays—context menus, command palettes, and tooltips—use a subtle, tight ambient shadow (`0 4px 12px rgba(0, 0, 0, 0.45)`) paired with a `1px` `#2A2D35` border to separate them from the underlying workspace.\n\n## Components\n\nAll components prioritize compact hit targets, immediate state feedback, and zero visual bloat.\n\n- **Buttons:** Compact `24px`–`28px` height with `4px` radius. Secondary/default buttons use `#23252B` with a `1px` `#2A2D35` border. Primary action buttons (e.g., Play, Build, Apply) use `#4A88C7` with crisp `#FFFFFF` text.\n- **Input Fields & Numeric Scrubbers:** `#23252B` background, `1px` `#2A2D35` border, transitioning to `#4A88C7` border on focus. Numeric fields render in `JetBrains Mono` (`tabular-nums`) and support horizontal drag-scrubbing.\n- **Lists (Scene Hierarchy / Outliner):** Ultra-dense `22px` row height with `1px` indentation guides. Selected rows use a muted `#4A88C7` tint (`rgba(74, 136, 199, 0.18)`) with a `2px` solid `#4A88C7` left indicator.\n- **Checkboxes & Radio Buttons:** `14px` compact controls with `#23252B` fill and `#2A2D35` border; checked states fill with `#4A88C7`.\n- **Chips / Tags:** Compact `18px`–`20px` height pills (`4px` radius) for asset types or component filters, styled in `#23252B` with `#8E94A0` text.\n- **Cards (Inspector Sections):** Never bloated; implemented as collapsible accordion sections on `#1B1C20` separated by `1px` `#2A2D35` top/bottom hairlines.\n- **Transport & Viewport Toolbars:** Floating or docked `32px` strips housing icon-only transform gizmo toggles (Translate, Rotate, Scale) and Play/Pause/Step controls, highlighting active tools in `#4A88C7`.",
+    "theme": {
+      "colorMode": "DARK",
+      "font": "INTER",
+      "roundness": "ROUND_FOUR",
+      "customColor": "#4a88c7",
+      "headlineFont": "INTER",
+      "bodyFont": "INTER",
+      "labelFont": "JETBRAINS_MONO",
+      "namedColors": {
+        "on_background": "#e3e2e6",
+        "secondary_container": "#364b63",
+        "primary_fixed_dim": "#9ecaff",
+        "surface_variant": "#343538",
+        "on_primary_container": "#002b4d",
+        "surface_dim": "#121316",
+        "outline_variant": "#414750",
+        "surface_container": "#1f1f23",
+        "tertiary_fixed_dim": "#f6bd52",
+        "on_primary_fixed": "#001d36",
+        "primary_fixed": "#d1e4ff",
+        "on_tertiary": "#422d00",
+        "on_secondary_fixed": "#041d33",
+        "primary": "#9ecaff",
+        "primary_container": "#5894d4",
+        "surface_bright": "#38393c",
+        "error_container": "#93000a",
+        "error": "#ffb4ab",
+        "on_primary": "#003258",
+        "background": "#121316",
+        "on_error_container": "#ffdad6",
+        "inverse_on_surface": "#2f3033",
+        "on_secondary_fixed_variant": "#344860",
+        "on_surface": "#e3e2e6",
+        "inverse_primary": "#17619e",
+        "on_primary_fixed_variant": "#00497c",
+        "tertiary_container": "#ba881f",
+        "surface": "#121316",
+        "on_error": "#690005",
+        "secondary": "#b3c8e5",
+        "on_tertiary_container": "#392600",
+        "on_tertiary_fixed_variant": "#5e4200",
+        "tertiary_fixed": "#ffdea8",
+        "tertiary": "#f6bd52",
+        "surface_container_lowest": "#0d0e11",
+        "secondary_fixed": "#d1e4ff",
+        "on_secondary": "#1c3249",
+        "inverse_surface": "#e3e2e6",
+        "on_secondary_container": "#a5bad7",
+        "surface_container_low": "#1b1b1f",
+        "on_tertiary_fixed": "#271900",
+        "on_surface_variant": "#c1c7d1",
+        "surface_container_highest": "#343538",
+        "secondary_fixed_dim": "#b3c8e5",
+        "surface_tint": "#9ecaff",
+        "surface_container_high": "#292a2d",
+        "outline": "#8b919b"
+      },
+      "designMd": "---\nname: Rust Engine Editor\ncolors:\n  surface: '#121316'\n  surface-dim: '#121316'\n  surface-bright: '#38393c'\n  surface-container-lowest: '#0d0e11'\n  surface-container-low: '#1b1b1f'\n  surface-container: '#1f1f23'\n  surface-container-high: '#292a2d'\n  surface-container-highest: '#343538'\n  on-surface: '#e3e2e6'\n  on-surface-variant: '#c1c7d1'\n  inverse-surface: '#e3e2e6'\n  inverse-on-surface: '#2f3033'\n  outline: '#8b919b'\n  outline-variant: '#414750'\n  surface-tint: '#9ecaff'\n  primary: '#9ecaff'\n  on-primary: '#003258'\n  primary-container: '#5894d4'\n  on-primary-container: '#002b4d'\n  inverse-primary: '#17619e'\n  secondary: '#b3c8e5'\n  on-secondary: '#1c3249'\n  secondary-container: '#364b63'\n  on-secondary-container: '#a5bad7'\n  tertiary: '#f6bd52'\n  on-tertiary: '#422d00'\n  tertiary-container: '#ba881f'\n  on-tertiary-container: '#392600'\n  error: '#ffb4ab'\n  on-error: '#690005'\n  error-container: '#93000a'\n  on-error-container: '#ffdad6'\n  primary-fixed: '#d1e4ff'\n  primary-fixed-dim: '#9ecaff'\n  on-primary-fixed: '#001d36'\n  on-primary-fixed-variant: '#00497c'\n  secondary-fixed: '#d1e4ff'\n  secondary-fixed-dim: '#b3c8e5'\n  on-secondary-fixed: '#041d33'\n  on-secondary-fixed-variant: '#344860'\n  tertiary-fixed: '#ffdea8'\n  tertiary-fixed-dim: '#f6bd52'\n  on-tertiary-fixed: '#271900'\n  on-tertiary-fixed-variant: '#5e4200'\n  background: '#121316'\n  on-background: '#e3e2e6'\n  surface-variant: '#343538'\ntypography:\n  headline-lg:\n    fontFamily: Inter\n    fontSize: 20px\n    fontWeight: '600'\n    lineHeight: 28px\n    letterSpacing: -0.01em\n  headline-md:\n    fontFamily: Inter\n    fontSize: 16px\n    fontWeight: '600'\n    lineHeight: 22px\n    letterSpacing: -0.01em\n  headline-sm:\n    fontFamily: Inter\n    fontSize: 13px\n    fontWeight: '600'\n    lineHeight: 18px\n    letterSpacing: 0em\n  body-md:\n    fontFamily: Inter\n    fontSize: 12px\n    fontWeight: '400'\n    lineHeight: 16px\n    letterSpacing: 0em\n  body-sm:\n    fontFamily: Inter\n    fontSize: 11px\n    fontWeight: '400'\n    lineHeight: 14px\n    letterSpacing: 0em\n  label-md:\n    fontFamily: Inter\n    fontSize: 12px\n    fontWeight: '500'\n    lineHeight: 16px\n    letterSpacing: 0.01em\n  label-sm:\n    fontFamily: Inter\n    fontSize: 11px\n    fontWeight: '500'\n    lineHeight: 14px\n    letterSpacing: 0.01em\n  label-xs:\n    fontFamily: Inter\n    fontSize: 10px\n    fontWeight: '600'\n    lineHeight: 12px\n    letterSpacing: 0.04em\n  mono-md:\n    fontFamily: JetBrains Mono\n    fontSize: 12px\n    fontWeight: '400'\n    lineHeight: 16px\n    letterSpacing: 0em\n  mono-sm:\n    fontFamily: JetBrains Mono\n    fontSize: 11px\n    fontWeight: '400'\n    lineHeight: 14px\n    letterSpacing: 0em\nrounded:\n  sm: 0.125rem\n  DEFAULT: 0.25rem\n  md: 0.375rem\n  lg: 0.5rem\n  xl: 0.75rem\n  full: 9999px\nspacing:\n  gutter: 0.25rem\n  margin: 0.5rem\n  space-xs: 0.125rem\n  space-sm: 0.25rem\n  space-md: 0.5rem\n  space-lg: 0.75rem\n  space-xl: 1rem\n---\n\n## Brand & Style\n\nThis design system is built for a high-density, dark matte Digital Content Creation (DCC) environment. Its personality is surgical, restrained, and distraction-free, engineered for game developers, technical artists, and engine programmers who spend hours inside complex viewports, scene hierarchies, and property inspectors.\n\nThe visual language combines **Minimalism** with **Modern** tooling ergonomics:\n- **Matte Charcoal Surfaces:** Low-luminance, neutral dark surfaces eliminate eye strain and ensure 3D viewports, shaders, and color-critical assets remain the sole visual focal point.\n- **Hairline Precision:** Razor-sharp 1px dividers define structural boundaries without heavy chrome or wasted pixels.\n- **Zero Ornamentation:** There are no neon glows, no marketing gradients, and no bloated cards. Every pixel serves data density, legibility, and immediate manipulation.\n\n## Colors\n\nThe palette is intentionally austere, relying on a tight tonal ladder of neutral charcoals and a single muted steel-blue accent.\n\n- **Primary (`#4A88C7`):** Muted steel-blue reserved strictly for active selection states, focused input rings, active tab indicators, and the engine play/simulation state. It must never be used for decorative backgrounds or marketing-style banners.\n- **Neutral Surface Ladder:**\n  - **Base Canvas (`#141518`):** The deepest background layer behind docked panels and viewport framing.\n  - **Panel Surface (`#1B1C20`):** The primary working surface for outliners, asset browsers, and property inspectors.\n  - **Elevated Input (`#23252B`):** Interactive controls, text fields, numeric scrubbers, and hovered list rows.\n  - **Hairline Divider (`#2A2D35`):** 1px structural borders separating panels, toolbars, and inspector sections.\n- **Text & Iconography:** High-contrast off-white (`#E6E8EC`) for primary labels and values, muted slate (`#8E94A0`) for secondary labels and inactive icons, and dimmed slate (`#5B616E`) for disabled states.\n\n## Typography\n\nTypography is tuned for maximum information density and rapid scanning in a desktop DCC workspace.\n\n- **UI Labels & Hierarchy (`Inter`):** Clean, neutral sans-serif for panel headers, menu items, tree-view nodes, and property labels. Sizes are compact (`11px`–`13px` for standard UI, `16px`–`20px` reserved for modal titles or empty-state headers).\n- **Tabular Numerals & Telemetry (`JetBrains Mono`):** All numeric readouts—transforms, coordinates, frame times, memory counters, and shader parameters—must use `JetBrains Mono` with `font-variant-numeric: tabular-nums` so values never jitter during real-time scrubbing or simulation playback.\n\n## Layout & Spacing\n\nThe layout uses a **fluid dockable grid** engineered to maximize viewport real estate while keeping inspector and outliner panels tightly packed.\n\n- **Workspace Grid:** Panels dock edge-to-edge on a fluid canvas separated by `4px` (`gutter`) splitters. Outer window framing uses `8px` (`margin`) or `0px` when maximized.\n- **High-Density Rhythm:** Component padding and element gaps rely on a compressed scale (`2px` to `16px`). Inspector rows use `2px` (`space-xs`) vertical gaps and `4px` (`space-sm`) internal padding, while distinct component groups separate by `8px` (`space-md`) to `12px` (`space-lg`).\n- **Responsive Adaptation:** On narrower desktop windows or split-screen layouts, side panels collapse into icon-only rails or tabbed drawers, preserving the central 3D viewport at all times.\n\n## Elevation & Depth\n\nHierarchy is communicated through **tonal layers** and **low-contrast 1px hairline dividers**, avoiding heavy drop shadows or glowing effects.\n\n- **Docked Surfaces:** Docked panels (`#1B1C20`) sit flush against the base canvas (`#141518`) separated by crisp `1px` borders (`#2A2D35`).\n- **Interactive Controls:** Inputs, dropdowns, and buttons step up to `#23252B` to signal interactivity without visual noise.\n- **Floating Overlays:** Only transient overlays—context menus, command palettes, and tooltips—use a subtle, tight ambient shadow (`0 4px 12px rgba(0, 0, 0, 0.45)`) paired with a `1px` `#2A2D35` border to separate them from the underlying workspace.\n\n## Shapes\n\nThe shape language is **crisp and technical** (`roundedness: 1`).\n\n- **Standard Controls (`0.25rem` / `4px`):** Buttons, input fields, numeric scrubbers, and list selection highlights use a tight `4px` radius to feel precise rather than soft or playful.\n- **Containers & Modals (`0.5rem` / `8px`):** Floating popovers, context menus, and dialog windows use `rounded-lg` (`8px`).\n- **Docked Panels (`0px`):** Edge-to-edge docked panels and splitters remain square (`0px`) to prevent awkward gaps at intersections.\n\n## Components\n\nAll components prioritize compact hit targets, immediate state feedback, and zero visual bloat.\n\n- **Buttons:** Compact `24px`–`28px` height with `4px` radius. Secondary/default buttons use `#23252B` with a `1px` `#2A2D35` border. Primary action buttons (e.g., Play, Build, Apply) use `#4A88C7` with crisp `#FFFFFF` text.\n- **Input Fields & Numeric Scrubbers:** `#23252B` background, `1px` `#2A2D35` border, transitioning to `#4A88C7` border on focus. Numeric fields render in `JetBrains Mono` (`tabular-nums`) and support horizontal drag-scrubbing.\n- **Lists (Scene Hierarchy / Outliner):** Ultra-dense `22px` row height with `1px` indentation guides. Selected rows use a muted `#4A88C7` tint (`rgba(74, 136, 199, 0.18)`) with a `2px` solid `#4A88C7` left indicator.\n- **Checkboxes & Radio Buttons:** `14px` compact controls with `#23252B` fill and `#2A2D35` border; checked states fill with `#4A88C7`.\n- **Chips / Tags:** Compact `18px`–`20px` height pills (`4px` radius) for asset types or component filters, styled in `#23252B` with `#8E94A0` text.\n- **Cards (Inspector Sections):** Never bloated; implemented as collapsible accordion sections on `#1B1C20` separated by `1px` `#2A2D35` top/bottom hairlines.\n- **Transport & Viewport Toolbars:** Floating or docked `32px` strips housing icon-only transform gizmo toggles (Translate, Rotate, Scale) and Play/Pause/Step controls, highlighting active tools in `#4A88C7`.",
+      "colorVariant": "FIDELITY",
+      "overridePrimaryColor": "#4a88c7",
+      "overrideNeutralColor": "#141518",
+      "spacingScale": 2,
+      "typography": {
+        "mono-sm": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "11px",
+          "fontWeight": "400",
+          "lineHeight": "14px",
+          "letterSpacing": "0em"
+        },
+        "headline-lg": {
+          "fontFamily": "Inter",
+          "fontSize": "20px",
+          "fontWeight": "600",
+          "lineHeight": "28px",
+          "letterSpacing": "-0.01em"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "12px",
+          "fontWeight": "400",
+          "lineHeight": "16px",
+          "letterSpacing": "0em"
+        },
+        "label-md": {
+          "fontFamily": "Inter",
+          "fontSize": "12px",
+          "fontWeight": "500",
+          "lineHeight": "16px",
+          "letterSpacing": "0.01em"
+        },
+        "headline-md": {
+          "fontFamily": "Inter",
+          "fontSize": "16px",
+          "fontWeight": "600",
+          "lineHeight": "22px",
+          "letterSpacing": "-0.01em"
+        },
+        "headline-sm": {
+          "fontFamily": "Inter",
+          "fontSize": "13px",
+          "fontWeight": "600",
+          "lineHeight": "18px",
+          "letterSpacing": "0em"
+        },
+        "label-sm": {
+          "fontFamily": "Inter",
+          "fontSize": "11px",
+          "fontWeight": "500",
+          "lineHeight": "14px",
+          "letterSpacing": "0.01em"
+        },
+        "label-xs": {
+          "fontFamily": "Inter",
+          "fontSize": "10px",
+          "fontWeight": "600",
+          "lineHeight": "12px",
+          "letterSpacing": "0.04em"
+        },
+        "mono-md": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "12px",
+          "fontWeight": "400",
+          "lineHeight": "16px",
+          "letterSpacing": "0em"
+        },
+        "body-sm": {
+          "fontFamily": "Inter",
+          "fontSize": "11px",
+          "fontWeight": "400",
+          "lineHeight": "14px",
+          "letterSpacing": "0em"
+        }
+      },
+      "spacing": {
+        "space-lg": "0.75rem",
+        "gutter": "0.25rem",
+        "margin": "0.5rem",
+        "space-sm": "0.25rem",
+        "space-xs": "0.125rem",
+        "space-xl": "1rem",
+        "space-md": "0.5rem"
+      },
+      "headlineFontFamily": "Inter",
+      "bodyFontFamily": "Inter",
+      "labelFontFamily": "JetBrains Mono"
+    }
+  },
+  "version": "1"
+}

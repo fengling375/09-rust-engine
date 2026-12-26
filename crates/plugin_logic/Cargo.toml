@@ -1,0 +1,18 @@
+[package]
+name = "plugin_logic"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+schema_v2 = []
+bad_sdk_id = []
+static-link = []
+
+[dependencies]
+engine_sdk = { path = "../engine_sdk" }
+bevy_ecs = { workspace = true }
+bevy_reflect = { workspace = true }

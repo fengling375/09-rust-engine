@@ -1,0 +1,20 @@
+[package]
+name = "engine_render_sdk"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["dylib", "rlib"]
+
+[dependencies]
+engine_ipc = { path = "../engine_ipc" }
+engine_sdk = { path = "../engine_sdk" }
+wgpu = { workspace = true }
+glam = { workspace = true }
+slotmap = { workspace = true }
+bytemuck = { workspace = true }
+windows = { workspace = true }
+# Pin transitive features shared with `rapier3d` / `cpal` so `engine_render_sdk.dll` SVH stays invariant.
+num-traits = { version = "0.2", features = ["std", "i128"] }
+profiling = { version = "1" }
+windows-core = { version = "0.62" }

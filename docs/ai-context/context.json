@@ -1,0 +1,96 @@
+{
+  "schema_version": "1.0.0",
+  "updated_at": "2026-12-25",
+  "project": {
+    "name": "in_house_rust_game_engine",
+    "target_tier": "AAA-capable, natively multi-threaded, low-memory",
+    "language": "Rust",
+    "primary_dev_mode": "headless-first",
+    "v1_platform": "x86_64-pc-windows-msvc",
+    "cross_platform_targets": ["windows", "macos", "linux"]
+  },
+  "locked_decisions": {
+    "process_model": "dual_process_decoupled",
+    "processes": {
+      "engine_host": {
+        "role": "Headless-first multi-threaded engine process",
+        "hot_reload_mode": "single_sdk_dylib_full_swap",
+        "debugging": "native_lldb_dap_breakpoints_enabled"
+      },
+      "editor_gpui": {
+        "role": "Optional attachable desktop UI for native GPU viewport display and user plugins",
+        "ui_framework": "zed-industries/gpui (0.3.0) + longbridge/gpui-kit",
+        "hot_reload_mode": "subsecond_or_ui_plugin_dylib",
+        "runtime_game_ui": false
+      }
+    },
+    "ipc_and_viewport": {
+      "control_plane": "local_ipc_named_pipe_or_uds_brp_inspired",
+      "data_plane": "os_native_zero_copy_gpu_shared_texture_ring",
+      "platform_handles": {
+        "windows": "DXGI Shared Handle",
+        "macos": "IOSurface",
+        "linux": "DMA-BUF"
+      }
+    },
+    "bevy_integration": {
+      "option": "B_kernel_only",
+      "keep_crates": ["bevy_ecs", "bevy_tasks", "bevy_reflect", "glam"],
+      "excluded_crates": ["bevy_render", "bevy_pbr", "bevy_sprite", "bevy_app", "bevy_winit"],
+      "rendering_backend": "self_owned_wgpu_with_wgpu_hal"
+    },
+    "plugin_architecture": {
+      "toggleable_subsystems": ["render", "audio", "physics", "input", "networking"],
+      "toggle_levels": ["compile_time_cargo_features", "runtime_dylib_load_unload"],
+      "inter_plugin_contract": "engine_sdk_ecs_components_and_events_only"
+    },
+    "production_builds": {
+      "linking": "static_with_lto",
+      "post_release_game_patching": "owned_by_individual_game_not_engine_dev_hot_reload"
+    }
+  },
+  "four_layer_architecture": {
+    "L0_host_bin": ["ipc", "wgpu_device_queue", "shared_texture_ring", "slotmap_vram_pool", "ecs_world", "frame_safe_point"],
+    "L0_5_engine_sdk_dylib": ["sole_system_global_allocator", "bevy_ecs_reexport", "tokio_tracing_singletons", "core_types", "sdk_id_contract"],
+    "L1_engine_subsystems_cdylib": ["plugin_render", "plugin_audio", "plugin_physics"],
+    "L2_game_logic_cdylib": ["gameplay_ecs_systems", "dynamic_components"]
+  },
+  "hard_guardrails_do_not_use": [
+    "abi_stable_or_stabby_for_dev_hot_reload",
+    "subsecond_alone_for_multi_crate_engine_hot_reload",
+    "subsecond_hot_patch_on_engine_host_during_breakpoint_debugging",
+    "bevy_render_or_bevy_pbr",
+    "gpui_RenderImage_cpu_readback_for_3d_viewport",
+    "jemalloc_with_prefer_dynamic_on_linux",
+    "direct_symbol_coupling_between_plugin_dylibs",
+    "wasm_component_model_for_core_engine_or_wgpu_access"
+  ],
+  "reference_repositories": {
+    "single_sdk_dylib": ["arcships/rutis", "FyroxEngine/Fyrox"],
+    "full_swap_hot_reload": ["lobinuxsoft/kooch#733", "truce.audio"],
+    "ecs_and_remote_protocol": ["bevyengine/bevy"],
+    "gpui_and_viewport": [
+      "zed-industries/gpui",
+      "longbridge/gpui-kit",
+      "0xCarbon/zed#60573",
+      "MSIsunny/zed",
+      "bite-gpui/gpui_interop",
+      "zed-industries/gpui#236",
+      "kael"
+    ]
+  },
+  "poc_sequence": [
+    {
+      "id": "PoC-A",
+      "name": "Headless Multi-Threaded ECS + Single-SDK Dylib Hot-Reload + Plugin Toggle + IDE/AI Breakpoints",
+      "status": "ready_to_start",
+      "target_latency_ms": 2000
+    },
+    {
+      "id": "PoC-B",
+      "name": "Windows Dual-Process wgpu DXGI Shared Handle Zero-Copy Output to GPUI Viewport",
+      "status": "pending_poc_a",
+      "target_fps": 120
+    }
+  ]
+}

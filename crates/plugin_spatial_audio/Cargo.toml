@@ -1,0 +1,15 @@
+[package]
+name = "plugin_spatial_audio"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+static-link = []
+
+[dependencies]
+engine_sdk = { path = "../engine_sdk" }
+cpal = { workspace = true }

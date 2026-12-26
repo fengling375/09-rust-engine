@@ -1,0 +1,7 @@
+# Override parent engine workspace's `-C prefer-dynamic=yes` so `editor_gpui` links
+# statically as a standalone executable (zero `std-*.dll` dependency).
+[build]
+rustflags = ["-C", "prefer-dynamic=no"]
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "prefer-dynamic=no", "-C", "linker-flavor=lld-link"]

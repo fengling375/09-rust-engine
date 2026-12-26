@@ -1,0 +1,10 @@
+[build]
+rustflags = ["-C", "prefer-dynamic=yes"]
+
+[target.x86_64-pc-windows-msvc]
+linker = "D:/Projects/.rust/rustup/toolchains/stable-x86_64-pc-windows-msvc/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe"
+rustflags = [
+    "-C", "prefer-dynamic=yes",
+    "-C", "linker-flavor=lld-link",
+]
+

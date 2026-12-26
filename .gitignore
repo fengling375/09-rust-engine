@@ -1,0 +1,27 @@
+# Rust / Cargo build outputs (root workspace & standalone editor workspace)
+/target/
+/editor/target/
+**/*.rs.bk
+
+# Windows / MSVC debug symbols & temporary verification artifacts
+*.pdb
+*.ilk
+*.exp
+*.tmp
+*.log
+*.wav
+
+# IDE & OS local metadata
+.vscode/
+.idea/
+.openidea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+
+# Local development progress tracking & internal agent instructions (keep local, do not push)
+docs/PROGRESS.md
+docs/progress-board/
+AGENTS.md

@@ -1,0 +1,2342 @@
+mod dxgi_ring;
+mod gltf_loader;
+mod ipc_server;
+mod ktx2_loader;
+mod picking;
+mod profiler;
+mod scene_bridge;
+mod scene_io;
+#[cfg(feature = "static-plugins")]
+mod static_plugins;
+
+use std::env;
+use std::ffi::c_void;
+use std::fs;
+use std::io::{self, BufRead, Write};
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use dxgi_ring::{Dx12GpuContext, DxgiSharedSurfaceRing, create_dx12_gpu_context};
+use engine_ipc::{EditorRequest, EngineTelemetry, ExternalSlotDescriptor};
+use engine_sdk::bevy_reflect::TypeRegistry;
+use engine_sdk::bevy_tasks::{ComputeTaskPool, TaskPoolBuilder};
+use engine_sdk::full_swap::{
+    WorldDynamicSnapshot, capture_and_remove_dynamic_components, restore_dynamic_components,
+};
+use engine_render_sdk::wgpu;
+use engine_render_sdk::{
+    CameraState, GpuResourcePool, RENDER_COLOR_FORMAT, RenderFrameContext, RenderPluginVTable,
+    SharedSurfaceRing,
+};
+#[cfg(not(feature = "static-plugins"))]
+use engine_render_sdk::RenderPluginEntryFn;
+use engine_sdk::*;
+use ipc_server::{IpcServerHandle, PublishedIpcState, start_ipc_server};
+use libloading::Library;
+#[cfg(not(feature = "static-plugins"))]
+use libloading::Symbol;
+use profiler::FrameProfiler;
+use scene_bridge::SceneBridge;
+
+const ENTITY_COUNT: usize = 10_000;
+const PROBE_NONCE: u64 = 0x1122_3344_5566_7788;
+
+struct LoadedPlugin {
+    name: String,
+    shadow_dir: PathBuf,
+    vtable: PluginVTable,
+    type_registry: TypeRegistry,
+    #[allow(dead_code)]
+    _library: Option<Library>,
+}
+
+impl Drop for LoadedPlugin {
+    fn drop(&mut self) {
+        self.type_registry = TypeRegistry::default();
+    }
+}
+
+struct LoadedRenderPlugin {
+    name: String,
+    render_version: String,
+    shadow_dir: PathBuf,
+    vtable: RenderPluginVTable,
+    state_ptr: *mut c_void,
+    #[allow(dead_code)]
+    _library: Option<Library>,
+}
+
+impl Drop for LoadedRenderPlugin {
+    fn drop(&mut self) {
+        if !self.state_ptr.is_null() {
+            let ptr = self.state_ptr;
+            self.state_ptr = std::ptr::null_mut();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (self.vtable.destroy_state)(ptr);
+            }));
+        }
+    }
+}
+
+struct RenderRuntime {
+    gpu: Dx12GpuContext,
+    /// Persistent ~256 MB VRAM resource pool owned strictly by Host (creation_count == 1).
+    gpu_pool: GpuResourcePool,
+    surface_ring: Box<dyn SharedSurfaceRing>,
+    plugin: Option<LoadedRenderPlugin>,
+    default_glb_mesh_id: u32,
+    render_reloads: u64,
+}
+
+struct EngineHost {
+    world: World,
+    schedule: Schedule,
+    sample_entity: Entity,
+    scene_bridge: SceneBridge,
+    logic_plugin: Option<LoadedPlugin>,
+    pending_logic_snapshot: Option<WorldDynamicSnapshot>,
+    physics_plugin: Option<LoadedPlugin>,
+    audio_plugin: Option<LoadedPlugin>,
+    spatial_audio_plugin: Option<LoadedPlugin>,
+    render_runtime: Option<RenderRuntime>,
+    ipc_server: Option<IpcServerHandle>,
+    ipc_rx: Option<Receiver<EditorRequest>>,
+    target_dir: PathBuf,
+    #[cfg_attr(feature = "static-plugins", allow(dead_code))]
+    shadow_dir: PathBuf,
+    #[cfg_attr(feature = "static-plugins", allow(dead_code))]
+    shadow_seq: u64,
+    reload_count: u64,
+    start_instant: Instant,
+    last_frame_instant: Instant,
+    smoothed_fps: f32,
+    paused: bool,
+    is_playing: bool,
+    pie_snapshot: Option<scene_io::SceneFile>,
+    profiler: FrameProfiler,
+    dx12_validation: bool,
+    initial_size: (u32, u32),
+}
+
+fn new_base_type_registry() -> TypeRegistry {
+    let mut reg = TypeRegistry::default();
+    reg.register::<bool>();
+    reg.register::<i32>();
+    reg.register::<i64>();
+    reg.register::<u32>();
+    reg.register::<u64>();
+    reg.register::<f32>();
+    reg.register::<f64>();
+    reg.register::<String>();
+    reg
+}
+
+fn plugin_dll_filename(base_name: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!("{base_name}.dll")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        format!("lib{base_name}.dylib")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        format!("lib{base_name}.so")
+    }
+}
+
+impl EngineHost {
+    fn new(dx12_validation: bool, initial_size: (u32, u32)) -> Self {
+        ComputeTaskPool::get_or_init(|| {
+            TaskPoolBuilder::new()
+                .thread_name("engine_worker".into())
+                .build()
+        });
+
+        let exe_path = env::current_exe().expect("failed to locate engine_host executable");
+        let target_dir = exe_path
+            .parent()
+            .expect("executable has no parent dir")
+            .to_path_buf();
+        let shadow_dir = target_dir
+            .parent()
+            .unwrap_or(&target_dir)
+            .join("hot_shadow");
+        fs::create_dir_all(&shadow_dir).expect("failed to create hot_shadow directory");
+
+        let mut world = World::new();
+        world.insert_resource(TickCount(0));
+        world.insert_resource(Messages::<PlaySoundMessage>::default());
+        world.insert_resource(AudioMetrics::default());
+        world.insert_resource(PhysicsMetrics::default());
+        world.insert_resource(SpatialAudioTelemetry::default());
+        world.insert_resource(SpatialAudioBuffer::default());
+        world.insert_resource(PanicTrigger::default());
+        world.insert_resource(WorkerThreadStats::default());
+        world.insert_resource(CameraState {
+            position: engine_render_sdk::glam::Vec3::new(0.0, 1.55, 4.6),
+            pitch: -0.28,
+            ..CameraState::default()
+        });
+
+        let mut sample_entity = Entity::PLACEHOLDER;
+        let mut featured_entities = Vec::with_capacity(8);
+        for i in 0..ENTITY_COUNT {
+            let e = world
+                .spawn((
+                    Position {
+                        x: i as f32,
+                        y: (i as f32) * 0.5,
+                    },
+                    Velocity { dx: 1.0, dy: 0.5 },
+                ))
+                .id();
+            match i {
+                0 => {
+                    sample_entity = e;
+                    world.entity_mut(e).insert((
+                        NameLabel("HeroCube_01".into()),
+                        Transform3D::default(),
+                        MeshRendererInfo::default(),
+                        MaterialPbr::default(),
+                    ));
+                    featured_entities.push((e, "mesh"));
+                }
+                1 => {
+                    world.entity_mut(e).insert((
+                        NameLabel("MainCamera".into()),
+                        Transform3D {
+                            translation: [0.0, 1.55, 4.6],
+                            rotation_deg: [-16.0, 0.0, 0.0],
+                            scale: [1.0, 1.0, 1.0],
+                            visible: true,
+                        },
+                    ));
+                    featured_entities.push((e, "camera"));
+                }
+                2 => {
+                    world.entity_mut(e).insert((
+                        NameLabel("DirectionalSun".into()),
+                        Transform3D {
+                            translation: [4.0, 8.0, 5.0],
+                            rotation_deg: [-45.0, 35.0, 0.0],
+                            scale: [1.0, 1.0, 1.0],
+                            visible: true,
+                        },
+                    ));
+                    featured_entities.push((e, "light"));
+                }
+                3 => {
+                    world.entity_mut(e).insert((
+                        NameLabel("GroundGrid_01".into()),
+                        Transform3D {
+                            translation: [0.0, -1.05, 0.0],
+                            rotation_deg: [0.0, 0.0, 0.0],
+                            scale: [1.0, 1.0, 1.0],
+                            visible: true,
+                        },
+                    ));
+                    featured_entities.push((e, "grid"));
+                }
+                4 => {
+                    world.entity_mut(e).insert((
+                        NameLabel("AudioEmitter_01".into()),
+                        Transform3D {
+                            translation: [-2.0, 0.5, 1.0],
+                            rotation_deg: [0.0, 0.0, 0.0],
+                            scale: [1.0, 1.0, 1.0],
+                            visible: true,
+                        },
+                        AudioEmitter3D::default(),
+                    ));
+                    featured_entities.push((e, "audio"));
+                }
+                5 => {
+                    world.entity_mut(e).insert((
+                        NameLabel("GltfOrb_01".into()),
+                        Transform3D {
+                            translation: [2.15, 0.95, -0.35],
+                            rotation_deg: [0.0, 0.0, 0.0],
+                            scale: [0.72, 0.72, 0.72],
+                            visible: true,
+                        },
+                        MeshRendererInfo {
+                            mesh_asset: "assets/meshes/pbr_icosphere.glb".into(),
+                            shader_path: "shaders/pbr_lit.wgsl".into(),
+                            cast_shadows: true,
+                        },
+                        MaterialPbr {
+                            base_color: [0.88, 0.56, 0.24],
+                            metallic: 0.55,
+                            roughness: 0.26,
+                        },
+                        RigidBody3D::default(),
+                    ));
+                    featured_entities.push((e, "orb"));
+                }
+                6..=7 => {
+                    featured_entities.push((e, "sim"));
+                }
+                _ => {}
+            }
+        }
+
+        let mut scene_bridge = SceneBridge::new(featured_entities, sample_entity);
+        scene_bridge.push_log(format!(
+            "Booted headless: entities={ENTITY_COUNT}, workers={}",
+            ComputeTaskPool::get().thread_num()
+        ));
+
+        println!(
+            "[engine_host] Booted headless: entities={ENTITY_COUNT}, worker_threads={}, SDK_ID={SDK_ID}",
+            ComputeTaskPool::get().thread_num()
+        );
+
+        let now = Instant::now();
+        Self {
+            world,
+            schedule: Schedule::default(),
+            sample_entity,
+            scene_bridge,
+            logic_plugin: None,
+            pending_logic_snapshot: None,
+            physics_plugin: None,
+            audio_plugin: None,
+            spatial_audio_plugin: None,
+            render_runtime: None,
+            ipc_server: None,
+            ipc_rx: None,
+            target_dir,
+            shadow_dir,
+            shadow_seq: 0,
+            reload_count: 0,
+            start_instant: now,
+            last_frame_instant: now,
+            smoothed_fps: 0.0,
+            paused: false,
+            is_playing: false,
+            pie_snapshot: None,
+            profiler: FrameProfiler::default(),
+            dx12_validation,
+            initial_size,
+        }
+    }
+
+    fn enable_ipc(&mut self, pipe_name: Option<String>) {
+        if self.ipc_server.is_none() {
+            let (tx, rx) = mpsc::channel();
+            self.ipc_server = Some(start_ipc_server(pipe_name, tx));
+            self.ipc_rx = Some(rx);
+        }
+    }
+
+    fn default_plugin_path(&self, base_name: &str) -> PathBuf {
+        self.target_dir.join(plugin_dll_filename(base_name))
+    }
+
+    #[cfg(not(feature = "static-plugins"))]
+    fn stage_shadow_dir(&mut self, source_path: &Path, label: &str) -> Result<(PathBuf, PathBuf), String> {
+        if !source_path.exists() {
+            return Err(format!("plugin file does not exist: {}", source_path.display()));
+        }
+
+        self.shadow_seq += 1;
+        let version_dir = self.shadow_dir.join(format!("{label}_v{}", self.shadow_seq));
+        fs::create_dir_all(&version_dir)
+            .map_err(|e| format!("failed to create shadow dir {}: {e}", version_dir.display()))?;
+        let file_name = source_path
+            .file_name()
+            .ok_or_else(|| format!("invalid plugin filename: {}", source_path.display()))?;
+        let shadow_path = version_dir.join(file_name);
+        fs::copy(source_path, &shadow_path).map_err(|e| {
+            format!(
+                "shadow copy failed ({} -> {}): {e}",
+                source_path.display(),
+                shadow_path.display()
+            )
+        })?;
+
+        let source_pdb = source_path.with_extension("pdb");
+        if source_pdb.exists()
+            && let Some(pdb_name) = source_pdb.file_name()
+        {
+            let _ = fs::copy(&source_pdb, version_dir.join(pdb_name));
+        }
+
+        Ok((version_dir, shadow_path))
+    }
+
+    fn load_plugin_from_path(
+        &mut self,
+        source_path: &Path,
+        label: &str,
+        snapshot: Option<&WorldDynamicSnapshot>,
+    ) -> Result<LoadedPlugin, String> {
+        #[cfg(feature = "static-plugins")]
+        let (version_dir, library, vtable) = {
+            let _ = source_path;
+            let vt = match label {
+                "plugin_logic" => static_plugins::logic_vtable(),
+                "plugin_physics" => static_plugins::physics_vtable(),
+                "plugin_mock_audio" => static_plugins::mock_audio_vtable(),
+                "plugin_spatial_audio" => static_plugins::spatial_audio_vtable(),
+                other => return Err(format!("unknown static plugin: {other}")),
+            };
+            (PathBuf::new(), None, vt)
+        };
+
+        #[cfg(not(feature = "static-plugins"))]
+        let (version_dir, library, vtable) = {
+            let (version_dir, shadow_path) = self.stage_shadow_dir(source_path, label)?;
+
+            let library = unsafe { Library::new(&shadow_path) }.map_err(|e| {
+                let _ = fs::remove_dir_all(&version_dir);
+                format!("Library::new({}) failed: {e}", shadow_path.display())
+            })?;
+
+            let vtable = unsafe {
+                let entry: Symbol<PluginEntryFn> = library
+                    .get(b"engine_plugin_entry\0")
+                    .map_err(|e| format!("missing symbol 'engine_plugin_entry': {e}"))?;
+                entry()
+            };
+            (version_dir, Some(library), vtable)
+        };
+
+        if vtable.abi_version != PLUGIN_ABI_VERSION {
+            drop(library);
+            let _ = fs::remove_dir_all(&version_dir);
+            return Err(format!(
+                "ABI version mismatch: host={PLUGIN_ABI_VERSION}, plugin={}",
+                vtable.abi_version
+            ));
+        }
+
+        if vtable.abi_canary != PLUGIN_ABI_CANARY {
+            drop(library);
+            let _ = fs::remove_dir_all(&version_dir);
+            return Err(format!(
+                "ABI canary mismatch: expected=0x{PLUGIN_ABI_CANARY:016x}, got=0x{:016x}",
+                vtable.abi_canary
+            ));
+        }
+
+        let probe_res = panic::catch_unwind(AssertUnwindSafe(|| (vtable.vtable_probe)(PROBE_NONCE)));
+        let expected_probe = default_vtable_probe(PROBE_NONCE);
+        match probe_res {
+            Ok(val) if val == expected_probe => {}
+            Ok(val) => {
+                drop(library);
+                let _ = fs::remove_dir_all(&version_dir);
+                return Err(format!(
+                    "Vtable probe mismatch: expected=0x{expected_probe:016x}, got=0x{val:016x}"
+                ));
+            }
+            Err(_) => {
+                drop(library);
+                let _ = fs::remove_dir_all(&version_dir);
+                return Err("Vtable probe panicked".to_string());
+            }
+        }
+
+        let plugin_sdk_id = unsafe { (vtable.sdk_id)().as_str().to_owned() };
+        if plugin_sdk_id != SDK_ID {
+            drop(library);
+            let _ = fs::remove_dir_all(&version_dir);
+            return Err(format!(
+                "SDK_ID mismatch (intercepted before on_load): host='{SDK_ID}', plugin='{plugin_sdk_id}'"
+            ));
+        }
+
+        let plugin_name = unsafe { (vtable.name)().as_str().to_owned() };
+
+        let mut type_registry = new_base_type_registry();
+        if panic::catch_unwind(AssertUnwindSafe(|| {
+            (vtable.register_types)(&mut type_registry);
+        }))
+        .is_err()
+        {
+            drop(type_registry);
+            drop(library);
+            let _ = fs::remove_dir_all(&version_dir);
+            return Err(format!("plugin '{plugin_name}' panicked during register_types"));
+        }
+
+        if let Some(snap) = snapshot {
+            let report = restore_dynamic_components(&mut self.world, &type_registry, snap);
+            let msg = format!(
+                "Full-Swap restore: migrated={}, added={:?}, removed={:?}",
+                report.migrated_components, report.added_fields, report.removed_fields
+            );
+            println!(
+                "[engine_host] Full-Swap restore complete: migrated={}, added_fields={:?}, removed_fields={:?}, dropped_types={:?}",
+                report.migrated_components,
+                report.added_fields,
+                report.removed_fields,
+                report.dropped_types
+            );
+            self.scene_bridge.push_log(msg);
+        }
+
+        if panic::catch_unwind(AssertUnwindSafe(|| {
+            (vtable.on_load)(&mut self.world);
+        }))
+        .is_err()
+        {
+            drop(type_registry);
+            drop(library);
+            let _ = fs::remove_dir_all(&version_dir);
+            return Err(format!("plugin '{plugin_name}' panicked during on_load"));
+        }
+
+        Ok(LoadedPlugin {
+            name: plugin_name,
+            shadow_dir: version_dir,
+            vtable,
+            type_registry,
+            _library: library,
+        })
+    }
+
+    fn load_render_plugin_from_path(
+        &mut self,
+        source_path: &Path,
+        device: &wgpu::Device,
+    ) -> Result<LoadedRenderPlugin, String> {
+        #[cfg(feature = "static-plugins")]
+        let (version_dir, library, vtable) = {
+            let _ = source_path;
+            (PathBuf::new(), None, static_plugins::render_vtable())
+        };
+
+        #[cfg(not(feature = "static-plugins"))]
+        let (version_dir, library, vtable) = {
+            let (version_dir, shadow_path) = self.stage_shadow_dir(source_path, "plugin_render")?;
+
+            let library = unsafe { Library::new(&shadow_path) }.map_err(|e| {
+                let _ = fs::remove_dir_all(&version_dir);
+                format!("Library::new({}) failed: {e}", shadow_path.display())
+            })?;
+
+            let vtable = unsafe {
+                let entry: Symbol<RenderPluginEntryFn> = library
+                    .get(b"engine_render_plugin_entry\0")
+                    .map_err(|e| format!("missing symbol 'engine_render_plugin_entry': {e}"))?;
+                entry()
+            };
+            (version_dir, Some(library), vtable)
+        };
+
+        let (expected_ver, expected_canary) = RenderPluginVTable::expected_abi();
+        if vtable.abi_version != expected_ver || vtable.abi_canary != expected_canary {
+            drop(library);
+            let _ = fs::remove_dir_all(&version_dir);
+            return Err("render plugin ABI mismatch".to_string());
+        }
+
+        let probe_ok = panic::catch_unwind(AssertUnwindSafe(|| (vtable.vtable_probe)(PROBE_NONCE)))
+            .map(|v| v == default_vtable_probe(PROBE_NONCE))
+            .unwrap_or(false);
+        if !probe_ok {
+            drop(library);
+            let _ = fs::remove_dir_all(&version_dir);
+            return Err("render plugin vtable probe failed".to_string());
+        }
+
+        let plugin_sdk_id = unsafe { (vtable.sdk_id)().as_str().to_owned() };
+        if plugin_sdk_id != SDK_ID {
+            drop(library);
+            let _ = fs::remove_dir_all(&version_dir);
+            return Err(format!(
+                "render plugin SDK_ID mismatch: host='{SDK_ID}', plugin='{plugin_sdk_id}'"
+            ));
+        }
+
+        let plugin_name = unsafe { (vtable.name)().as_str().to_owned() };
+        let render_version = unsafe { (vtable.render_version)().as_str().to_owned() };
+
+        let state_ptr = match panic::catch_unwind(AssertUnwindSafe(|| {
+            (vtable.create_state)(device, RENDER_COLOR_FORMAT)
+        })) {
+            Ok(ptr) if !ptr.is_null() => ptr,
+            _ => {
+                drop(library);
+                let _ = fs::remove_dir_all(&version_dir);
+                return Err("render plugin create_state failed or panicked".to_string());
+            }
+        };
+
+        Ok(LoadedRenderPlugin {
+            name: plugin_name,
+            render_version,
+            shadow_dir: version_dir,
+            vtable,
+            state_ptr,
+            _library: library,
+        })
+    }
+
+    fn ensure_render_runtime(&mut self) -> Result<(), String> {
+        if self.render_runtime.is_some() {
+            return Ok(());
+        }
+
+        let gpu = create_dx12_gpu_context(self.dx12_validation)?;
+        let mut gpu_pool = GpuResourcePool::new(&gpu.device, &gpu.queue);
+        let default_glb_mesh_id = match Self::load_default_glb_into_pool(&gpu.device, &mut gpu_pool) {
+            Ok(id) => id,
+            Err(e) => {
+                eprintln!("[engine_host] Warning: default GLB mesh load failed: {e}");
+                self.scene_bridge.push_log(format!("Default GLB load failed: {e}"));
+                0
+            }
+        };
+        let ring = DxgiSharedSurfaceRing::new(&gpu.device, self.initial_size.0, self.initial_size.1)?;
+
+        println!(
+            "[engine_host] DX12 GPU initialized: adapter='{}', validation={}, vram_pool={} MB (creation_count={}, uploaded_meshes={}), ring={}x{}",
+            gpu.adapter_name,
+            gpu.validation_enabled,
+            gpu_pool.total_vram_bytes() / (1024 * 1024),
+            gpu_pool.creation_count(),
+            gpu_pool.uploaded_mesh_count(),
+            self.initial_size.0,
+            self.initial_size.1
+        );
+
+        let plugin_path = self.default_plugin_path("plugin_render");
+        let plugin = self.load_render_plugin_from_path(&plugin_path, &gpu.device)?;
+
+        self.render_runtime = Some(RenderRuntime {
+            gpu,
+            gpu_pool,
+            surface_ring: Box::new(ring),
+            plugin: Some(plugin),
+            default_glb_mesh_id,
+            render_reloads: 0,
+        });
+        Ok(())
+    }
+
+    fn load_default_glb_into_pool(
+        device: &wgpu::Device,
+        gpu_pool: &mut GpuResourcePool,
+    ) -> Result<u32, String> {
+        let glb_rel = PathBuf::from("assets").join("meshes").join("pbr_icosphere.glb");
+        if !glb_rel.exists() {
+            if let Some(parent) = glb_rel.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+            }
+            let bytes = gltf_loader::build_icosphere_glb_bytes(2);
+            fs::write(&glb_rel, bytes)
+                .map_err(|e| format!("failed to write {}: {e}", glb_rel.display()))?;
+        }
+        let mesh = gltf_loader::load_glb_file(&glb_rel)?;
+        let id = gpu_pool.insert_mesh_buffers(
+            device,
+            &mesh.name,
+            &mesh.vertices,
+            &mesh.indices,
+            mesh.base_color,
+            mesh.metallic,
+            mesh.roughness,
+        );
+        Ok(id)
+    }
+
+    fn load_glb_into_runtime(&mut self, path: &Path) -> Result<u32, String> {
+        let rt = self
+            .render_runtime
+            .as_mut()
+            .ok_or_else(|| "render runtime is not initialized".to_string())?;
+        let mesh = gltf_loader::load_glb_file(path)?;
+        let id = rt.gpu_pool.insert_mesh_buffers(
+            &rt.gpu.device,
+            &mesh.name,
+            &mesh.vertices,
+            &mesh.indices,
+            mesh.base_color,
+            mesh.metallic,
+            mesh.roughness,
+        );
+        rt.default_glb_mesh_id = id;
+        let msg = format!(
+            "Loaded GLB '{}' (id={id}, verts={}, tris={}, vram_creates={})",
+            mesh.name,
+            mesh.vertices.len(),
+            mesh.indices.len() / 3,
+            rt.gpu_pool.creation_count()
+        );
+        println!("[engine_host] {msg}");
+        self.scene_bridge.push_log(msg);
+        Ok(id)
+    }
+
+    fn reload_render_from(&mut self, source_path: &Path) -> Result<Duration, String> {
+        let t0 = Instant::now();
+        if self.render_runtime.is_none() {
+            return Err("render runtime is not initialized".to_string());
+        }
+
+        // Fence GPU before destroying old render pipeline & unloading DLL.
+        let device_clone = {
+            let rt = self.render_runtime.as_mut().unwrap();
+            let _ = rt.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            if let Some(old) = rt.plugin.take() {
+                let old_dir = old.shadow_dir.clone();
+                drop(old);
+                let _ = fs::remove_dir_all(old_dir);
+            }
+            rt.gpu.device.clone()
+        };
+
+        // Load new plugin_render.dll WITHOUT touching Host's 256 MB `gpu_pool`!
+        let new_plugin = self.load_render_plugin_from_path(source_path, &device_clone)?;
+        let rt = self.render_runtime.as_mut().unwrap();
+        let ver = new_plugin.render_version.clone();
+        let vram_count = rt.gpu_pool.creation_count();
+        rt.plugin = Some(new_plugin);
+        rt.render_reloads += 1;
+        let reloads = rt.render_reloads;
+
+        let elapsed = t0.elapsed();
+        let msg = format!(
+            "Reload #{reloads} plugin_render ({ver}) in {:.2} ms (vram_creates={vram_count})",
+            elapsed.as_secs_f64() * 1000.0
+        );
+        println!(
+            "[engine_host] Reload #{reloads} of plugin_render ({ver}) succeeded in {:.2} ms (vram_creation_count={vram_count})",
+            elapsed.as_secs_f64() * 1000.0
+        );
+        self.scene_bridge.push_log(msg);
+        Ok(elapsed)
+    }
+
+    fn toggle_render(&mut self) -> Result<bool, String> {
+        if self.render_runtime.is_none() {
+            self.ensure_render_runtime()?;
+            return Ok(true);
+        }
+        let has_plugin = self
+            .render_runtime
+            .as_ref()
+            .and_then(|rt| rt.plugin.as_ref())
+            .is_some();
+        if has_plugin {
+            let rt = self.render_runtime.as_mut().unwrap();
+            let _ = rt.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            if let Some(old) = rt.plugin.take() {
+                let old_dir = old.shadow_dir.clone();
+                drop(old);
+                let _ = fs::remove_dir_all(old_dir);
+            }
+            println!("[engine_host] Render plugin detached (VRAM pool preserved)");
+            self.scene_bridge
+                .push_log("Render plugin detached (VRAM pool preserved)");
+            Ok(false)
+        } else {
+            let path = self.default_plugin_path("plugin_render");
+            let dev = self.render_runtime.as_ref().unwrap().gpu.device.clone();
+            let loaded = self.load_render_plugin_from_path(&path, &dev)?;
+            self.render_runtime.as_mut().unwrap().plugin = Some(loaded);
+            println!("[engine_host] Render plugin re-attached");
+            self.scene_bridge.push_log("Render plugin re-attached");
+            Ok(true)
+        }
+    }
+
+    fn resize_viewport(&mut self, width: u32, height: u32) -> Result<(), String> {
+        if let Some(ref mut rt) = self.render_runtime {
+            rt.surface_ring.resize(&rt.gpu.device, width, height)?;
+        } else {
+            self.initial_size = (width.clamp(16, 4096), height.clamp(16, 4096));
+        }
+        Ok(())
+    }
+
+    fn rebuild_schedule(&mut self) {
+        self.schedule = Schedule::default();
+        if let Some(ref p) = self.logic_plugin {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (p.vtable.register_systems)(&mut self.schedule);
+            }));
+        }
+        if let Some(ref p) = self.physics_plugin {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (p.vtable.register_systems)(&mut self.schedule);
+            }));
+        }
+        if let Some(ref p) = self.audio_plugin {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (p.vtable.register_systems)(&mut self.schedule);
+            }));
+        }
+        if let Some(ref p) = self.spatial_audio_plugin {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (p.vtable.register_systems)(&mut self.schedule);
+            }));
+        }
+    }
+
+    fn toggle_spatial_audio(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.spatial_audio_plugin.take() {
+            self.schedule = Schedule::default();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+            self.rebuild_schedule();
+            println!("[engine_host] Spatial audio plugin detached");
+            self.scene_bridge.push_log("Spatial audio plugin detached");
+            Ok(false)
+        } else {
+            let path = self.default_plugin_path("plugin_spatial_audio");
+            let loaded = self.load_plugin_from_path(&path, "plugin_spatial_audio", None)?;
+            self.spatial_audio_plugin = Some(loaded);
+            self.rebuild_schedule();
+            println!("[engine_host] Spatial audio plugin attached at runtime");
+            self.scene_bridge.push_log("Spatial audio plugin attached");
+            Ok(true)
+        }
+    }
+
+    fn export_audio_wav(&self, path: &Path) -> Result<usize, String> {
+        let buf = self.world.resource::<SpatialAudioBuffer>();
+        let sample_rate = buf.sample_rate;
+        let channels = buf.channels;
+        let bits_per_sample: u16 = 16;
+        let data_bytes = (buf.pcm_i16.len() * 2) as u32;
+        let byte_rate = sample_rate * (channels as u32) * (bits_per_sample as u32 / 8);
+        let block_align = channels * (bits_per_sample / 8);
+
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+        }
+
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&byte_rate.to_le_bytes());
+        wav.extend_from_slice(&block_align.to_le_bytes());
+        wav.extend_from_slice(&bits_per_sample.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for &s in &buf.pcm_i16 {
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        fs::write(path, &wav)
+            .map_err(|e| format!("failed to write WAV {}: {e}", path.display()))?;
+        Ok(wav.len())
+    }
+
+    fn toggle_physics(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.physics_plugin.take() {
+            self.schedule = Schedule::default();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+            self.rebuild_schedule();
+            println!("[engine_host] Physics plugin detached");
+            self.scene_bridge.push_log("Physics plugin detached");
+            Ok(false)
+        } else {
+            let path = self.default_plugin_path("plugin_physics");
+            let loaded = self.load_plugin_from_path(&path, "plugin_physics", None)?;
+            self.physics_plugin = Some(loaded);
+            self.rebuild_schedule();
+            println!("[engine_host] Physics plugin attached at runtime");
+            self.scene_bridge.push_log("Physics plugin attached");
+            Ok(true)
+        }
+    }
+
+    fn reload_physics(&mut self) -> Result<Duration, String> {
+        let t0 = Instant::now();
+        if let Some(old) = self.physics_plugin.take() {
+            self.schedule = Schedule::default();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
+        let path = self.default_plugin_path("plugin_physics");
+        let loaded = match self.load_plugin_from_path(&path, "plugin_physics", None) {
+            Ok(p) => p,
+            Err(e) => {
+                self.rebuild_schedule();
+                self.scene_bridge.push_log(format!("Reload plugin_physics failed: {e}"));
+                return Err(e);
+            }
+        };
+        self.physics_plugin = Some(loaded);
+        self.rebuild_schedule();
+        let elapsed = t0.elapsed();
+        let msg = format!("Reloaded plugin_physics in {:.2} ms", elapsed.as_secs_f64() * 1000.0);
+        println!("[engine_host] {msg}");
+        self.scene_bridge.push_log(msg);
+        Ok(elapsed)
+    }
+
+    fn load_initial_logic(&mut self) -> Result<(), String> {
+        let path = self.default_plugin_path("plugin_logic");
+        let plugin = self.load_plugin_from_path(&path, "plugin_logic", None)?;
+        self.scene_bridge
+            .push_log(format!("Loaded initial plugin '{}'", plugin.name));
+        self.logic_plugin = Some(plugin);
+        self.rebuild_schedule();
+        let dyn_reg = self.logic_plugin.as_ref().map(|p| &p.type_registry);
+        self.scene_bridge
+            .force_refresh(&self.world, ENTITY_COUNT, dyn_reg);
+        Ok(())
+    }
+
+    fn reload_logic_from(&mut self, source_path: &Path) -> Result<Duration, String> {
+        let t0 = Instant::now();
+
+        let snapshot = if let Some(ref old) = self.logic_plugin {
+            let snap = capture_and_remove_dynamic_components(&mut self.world, &old.type_registry);
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            Some(snap)
+        } else {
+            self.pending_logic_snapshot.take()
+        };
+
+        self.schedule = Schedule::default();
+
+        if let Some(old) = self.logic_plugin.take() {
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
+
+        let loaded = match self.load_plugin_from_path(source_path, "plugin_logic", snapshot.as_ref()) {
+            Ok(p) => p,
+            Err(e) => {
+                // Keep captured dynamic components and rebuild surviving plugins (e.g. audio).
+                self.pending_logic_snapshot = snapshot;
+                self.rebuild_schedule();
+                self.scene_bridge
+                    .push_log(format!("Reload plugin_logic failed: {e}"));
+                return Err(e);
+            }
+        };
+        self.logic_plugin = Some(loaded);
+        self.rebuild_schedule();
+        self.reload_count += 1;
+
+        let elapsed = t0.elapsed();
+        let msg = format!(
+            "Reload #{} plugin_logic in {:.2} ms",
+            self.reload_count,
+            elapsed.as_secs_f64() * 1000.0
+        );
+        println!(
+            "[engine_host] Reload #{} of plugin_logic succeeded in {:.2} ms",
+            self.reload_count,
+            elapsed.as_secs_f64() * 1000.0
+        );
+        self.scene_bridge.push_log(msg);
+        Ok(elapsed)
+    }
+
+    fn toggle_audio(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.audio_plugin.take() {
+            self.schedule = Schedule::default();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+            self.rebuild_schedule();
+            println!("[engine_host] Audio plugin detached (headless zero-audio mode)");
+            self.scene_bridge.push_log("Audio plugin detached");
+            Ok(false)
+        } else {
+            let path = self.default_plugin_path("plugin_mock_audio");
+            let loaded = self.load_plugin_from_path(&path, "plugin_mock_audio", None)?;
+            self.audio_plugin = Some(loaded);
+            self.rebuild_schedule();
+            println!("[engine_host] Audio plugin attached at runtime");
+            self.scene_bridge.push_log("Audio plugin attached");
+            Ok(true)
+        }
+    }
+
+    fn step_render_frame(&mut self) {
+        let Some(ref mut rt) = self.render_runtime else {
+            return;
+        };
+        let Some(ref plugin) = rt.plugin else {
+            return;
+        };
+
+        let (width, height) = rt.surface_ring.size();
+        let tick = self.world.resource::<TickCount>().0;
+        let elapsed_secs = self.start_instant.elapsed().as_secs_f32();
+        let camera = self.world.resource::<CameraState>().clone();
+        let extra_mesh_id = rt.default_glb_mesh_id;
+        let scene_params = self.scene_bridge.scene_render_params(
+            &self.world,
+            self.paused,
+            camera.rotation_angle,
+            extra_mesh_id,
+        );
+        let dynamic_instances = self
+            .scene_bridge
+            .collect_dynamic_instances(&self.world, extra_mesh_id);
+        let point_lights = self.scene_bridge.collect_point_lights(&self.world);
+
+        let (tex, color_view, depth_view, _slot_idx) = rt.surface_ring.acquire_next_slot();
+        let mut encoder = rt
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("engine_host_frame_encoder"),
+            });
+
+        let mut ctx = RenderFrameContext {
+            device: &rt.gpu.device,
+            queue: &rt.gpu.queue,
+            encoder: &mut encoder,
+            color_view,
+            depth_view,
+            color_format: RENDER_COLOR_FORMAT,
+            width,
+            height,
+            gpu_pool: &rt.gpu_pool,
+            camera: &camera,
+            scene_params,
+            dynamic_instances: &dynamic_instances,
+            point_lights: &point_lights,
+            tick,
+            elapsed_secs,
+        };
+
+        let render_ok = panic::catch_unwind(AssertUnwindSafe(|| {
+            (plugin.vtable.render_frame)(plugin.state_ptr, &mut ctx);
+        }));
+        if render_ok.is_err() {
+            eprintln!("[engine_host] CAUGHT panic inside plugin_render::render_frame");
+            self.scene_bridge
+                .push_log("CAUGHT panic in plugin_render::render_frame");
+            return;
+        }
+
+        // Transition shared DX12 render target back to D3D12_RESOURCE_STATE_COMMON (`PRESENT`)
+        // before handing off to cross-process DX11 consumer.
+        encoder.transition_resources(
+            std::iter::empty(),
+            std::iter::once(wgpu::wgt::TextureTransition {
+                texture: tex,
+                selector: None,
+                state: wgpu::wgt::TextureUses::PRESENT,
+            }),
+        );
+
+        rt.gpu.queue.submit(Some(encoder.finish()));
+
+        if let Err(e) = rt
+            .surface_ring
+            .signal_after_submit(&rt.gpu.device, &plugin.render_version)
+        {
+            eprintln!("[engine_host] Shared fence signal error: {e}");
+        }
+    }
+
+    fn publish_ipc_state(&self) {
+        let Some(ref ipc) = self.ipc_server else {
+            return;
+        };
+        let tick = self.world.resource::<TickCount>().0;
+        let cam = self.world.resource::<CameraState>();
+        let (frame, vram_bytes, vram_count, render_reloads, val_errs) =
+            if let Some(ref rt) = self.render_runtime {
+                (
+                    rt.surface_ring.latest_descriptor(),
+                    rt.gpu_pool.total_vram_bytes(),
+                    rt.gpu_pool.creation_count(),
+                    rt.render_reloads,
+                    rt.surface_ring.validation_error_count(&rt.gpu.device),
+                )
+            } else {
+                (None, 0, 0, 0, 0)
+            };
+
+        let prof = self.profiler.stats();
+        let telemetry = EngineTelemetry {
+            tick,
+            fps: self.smoothed_fps,
+            entity_count: ENTITY_COUNT,
+            worker_threads: ComputeTaskPool::get().thread_num(),
+            vram_pool_bytes: vram_bytes,
+            vram_creation_count: vram_count,
+            render_reloads,
+            logic_reloads: self.reload_count,
+            camera_yaw: cam.yaw,
+            camera_pitch: cam.pitch,
+            camera_pos: cam.position.to_array(),
+            left_clicks_received: cam.left_clicks_received,
+            active_keys_mask: cam.active_keys_mask,
+            dx12_validation_errors: val_errs,
+            paused: self.paused,
+            is_playing: self.is_playing,
+            avg_frame_ms: prof.avg_frame_ms,
+            p95_frame_ms: prof.p95_frame_ms,
+            p99_frame_ms: prof.p99_frame_ms,
+            sim_ms: prof.last_sim_ms,
+            render_ms: prof.last_render_ms,
+            exposure: self.scene_bridge.exposure,
+            bloom_intensity: self.scene_bridge.bloom_intensity,
+            vignette_strength: self.scene_bridge.vignette_strength,
+            fog_density: self.scene_bridge.fog_density,
+            frame_time_history_ms: self.profiler.recent_samples(48),
+        };
+
+        if let Ok(mut guard) = ipc.shared_state.lock() {
+            *guard = PublishedIpcState {
+                frame,
+                telemetry,
+                scene: self.scene_bridge.snapshot().clone(),
+            };
+        }
+    }
+
+    fn drain_ipc_requests(&mut self) {
+        let mut pending = Vec::new();
+        if let Some(ref rx) = self.ipc_rx {
+            while let Ok(req) = rx.try_recv() {
+                pending.push(req);
+            }
+        }
+
+        let had_requests = !pending.is_empty();
+        // Coalesce rapid ResizeViewport requests during continuous drag-resize so we allocate once per frame.
+        let mut latest_resize: Option<(u32, u32)> = None;
+        for req in pending {
+            match req {
+                EditorRequest::ResizeViewport { width, height } => {
+                    latest_resize = Some((width, height));
+                }
+                EditorRequest::ReloadPlugin { plugin } => match plugin.as_str() {
+                    "plugin_render" => {
+                        let path = self.default_plugin_path("plugin_render");
+                        if let Err(e) = self.reload_render_from(&path) {
+                            eprintln!("[engine_host] IPC reload plugin_render failed: {e}");
+                            self.scene_bridge
+                                .push_log(format!("Reload plugin_render failed: {e}"));
+                        }
+                    }
+                    "plugin_logic" => {
+                        let path = self.default_plugin_path("plugin_logic");
+                        if let Err(e) = self.reload_logic_from(&path) {
+                            eprintln!("[engine_host] IPC reload plugin_logic failed: {e}");
+                        }
+                    }
+                    other => {
+                        eprintln!("[engine_host] IPC unknown reload target: {other}");
+                        self.scene_bridge
+                            .push_log(format!("Unknown reload target: {other}"));
+                    }
+                },
+                EditorRequest::TogglePlugin { plugin } => match plugin.as_str() {
+                    "plugin_mock_audio" => {
+                        if let Err(e) = self.toggle_audio() {
+                            eprintln!("[engine_host] IPC toggle audio failed: {e}");
+                            self.scene_bridge
+                                .push_log(format!("Toggle audio failed: {e}"));
+                        }
+                    }
+                    "plugin_render" => {
+                        if let Err(e) = self.toggle_render() {
+                            eprintln!("[engine_host] IPC toggle render failed: {e}");
+                            self.scene_bridge
+                                .push_log(format!("Toggle render failed: {e}"));
+                        }
+                    }
+                    other => {
+                        eprintln!("[engine_host] IPC unknown toggle target: {other}");
+                        self.scene_bridge
+                            .push_log(format!("Unknown toggle target: {other}"));
+                    }
+                },
+                EditorRequest::ViewportInput {
+                    keys_mask,
+                    yaw_delta,
+                    pitch_delta,
+                    left_click,
+                } => {
+                    let cam_snapshot = {
+                        let mut cam = self.world.resource_mut::<CameraState>();
+                        cam.active_keys_mask = keys_mask;
+                        cam.yaw += yaw_delta;
+                        cam.pitch = (cam.pitch + pitch_delta).clamp(-1.45, 1.45);
+                        if let Some(uv) = left_click {
+                            cam.left_clicks_received += 1;
+                            cam.last_click_uv = uv;
+                        }
+                        cam.clone()
+                    };
+                    if let Some(uv) = left_click {
+                        let (w, h) = self
+                            .render_runtime
+                            .as_ref()
+                            .map(|rt| rt.surface_ring.size())
+                            .unwrap_or(self.initial_size);
+                        let aspect = (w.max(1) as f32) / (h.max(1) as f32);
+                        let _ = self.scene_bridge.pick_entity_at_uv(
+                            &self.world,
+                            &cam_snapshot,
+                            aspect,
+                            uv,
+                        );
+                    }
+                }
+                EditorRequest::SetPaused { paused } => {
+                    self.paused = paused;
+                    self.scene_bridge
+                        .push_log(if paused { "Simulation paused" } else { "Simulation resumed" });
+                }
+                EditorRequest::SelectEntity { entity_bits } => {
+                    self.scene_bridge.set_selected(entity_bits, &self.world);
+                }
+                EditorRequest::SetEntityVisible {
+                    entity_bits,
+                    visible,
+                } => {
+                    self.scene_bridge
+                        .set_entity_visible(&mut self.world, entity_bits, visible);
+                }
+                EditorRequest::SetComponentField {
+                    entity_bits,
+                    type_path,
+                    field_name,
+                    value,
+                } => {
+                    let dyn_reg = self.logic_plugin.as_ref().map(|p| &p.type_registry);
+                    if let Err(e) = self.scene_bridge.set_component_field(
+                        &mut self.world,
+                        entity_bits,
+                        &type_path,
+                        &field_name,
+                        value,
+                        dyn_reg,
+                    ) {
+                        eprintln!("[engine_host] SetComponentField error: {e}");
+                        self.scene_bridge.push_log(format!("Field edit failed: {e}"));
+                    }
+                }
+                EditorRequest::StepSingleFrame => {
+                    self.paused = true;
+                    self.run_one_sim_tick(1.0 / 60.0);
+                    self.scene_bridge.push_log(format!(
+                        "Stepped single frame (tick={})",
+                        self.world.resource::<TickCount>().0
+                    ));
+                }
+                EditorRequest::ResetHeroTransform => {
+                    self.scene_bridge.reset_hero_transform(&mut self.world);
+                }
+                EditorRequest::SpawnEntity {
+                    name,
+                    kind,
+                    translation,
+                } => {
+                    if let Err(e) = self.scene_bridge.spawn_scene_entity(
+                        &mut self.world,
+                        name,
+                        kind,
+                        translation,
+                    ) {
+                        eprintln!("[engine_host] SpawnEntity error: {e}");
+                        self.scene_bridge.push_log(format!("SpawnEntity failed: {e}"));
+                    }
+                }
+                EditorRequest::DespawnEntity { entity_bits } => {
+                    if let Err(e) = self
+                        .scene_bridge
+                        .despawn_scene_entity(&mut self.world, entity_bits)
+                    {
+                        eprintln!("[engine_host] DespawnEntity error: {e}");
+                        self.scene_bridge
+                            .push_log(format!("DespawnEntity failed: {e}"));
+                    }
+                }
+                EditorRequest::DuplicateEntity { entity_bits } => {
+                    if let Err(e) = self
+                        .scene_bridge
+                        .duplicate_scene_entity(&mut self.world, entity_bits)
+                    {
+                        eprintln!("[engine_host] DuplicateEntity error: {e}");
+                        self.scene_bridge
+                            .push_log(format!("DuplicateEntity failed: {e}"));
+                    }
+                }
+                EditorRequest::SaveScene { path } => {
+                    let scene = self.scene_bridge.capture_scene_file(&self.world);
+                    match scene_io::save_scene_file(Path::new(&path), &scene) {
+                        Ok(bytes) => self.scene_bridge.push_log(format!(
+                            "Saved scene ({} entities, {bytes} bytes) -> {path}",
+                            scene.entities.len()
+                        )),
+                        Err(e) => {
+                            eprintln!("[engine_host] SaveScene error: {e}");
+                            self.scene_bridge.push_log(format!("SaveScene failed: {e}"));
+                        }
+                    }
+                }
+                EditorRequest::LoadScene { path } => match scene_io::load_scene_file(Path::new(&path)) {
+                    Ok(scene) => {
+                        let _ = self.scene_bridge.apply_scene_file(&mut self.world, &scene);
+                    }
+                    Err(e) => {
+                        eprintln!("[engine_host] LoadScene error: {e}");
+                        self.scene_bridge.push_log(format!("LoadScene failed: {e}"));
+                    }
+                },
+                EditorRequest::CameraControl {
+                    orbit_yaw,
+                    orbit_pitch,
+                    pan_right,
+                    pan_up,
+                    zoom_delta,
+                } => {
+                    self.world
+                        .resource_mut::<CameraState>()
+                        .apply_orbit_pan_zoom(orbit_yaw, orbit_pitch, pan_right, pan_up, zoom_delta);
+                }
+                EditorRequest::LoadGlbAsset { path } => {
+                    if let Err(e) = self.load_glb_into_runtime(Path::new(&path)) {
+                        eprintln!("[engine_host] LoadGlbAsset error: {e}");
+                        self.scene_bridge.push_log(format!("LoadGlbAsset failed: {e}"));
+                    }
+                }
+                EditorRequest::LoadKtx2Pair {
+                    albedo_path,
+                    mr_path,
+                } => {
+                    if let Err(e) = self
+                        .load_pbr_ktx2_into_runtime(Path::new(&albedo_path), Path::new(&mr_path))
+                    {
+                        eprintln!("[engine_host] LoadKtx2Pair error: {e}");
+                        self.scene_bridge.push_log(format!("LoadKtx2Pair failed: {e}"));
+                    }
+                }
+                EditorRequest::SetParent {
+                    entity_bits,
+                    parent_name,
+                } => {
+                    if let Some(child) = Entity::try_from_bits(entity_bits)
+                        && let Err(e) = self.scene_bridge.set_parent_by_name(&mut self.world, child, parent_name)
+                    {
+                        eprintln!("[engine_host] SetParent error: {e}");
+                        self.scene_bridge.push_log(format!("SetParent failed: {e}"));
+                    }
+                }
+                EditorRequest::SetDebugOverlay { enabled } => {
+                    self.scene_bridge.debug_overlay_enabled = enabled;
+                    self.scene_bridge
+                        .push_log(format!("Debug wireframe overlay = {}", if enabled { "on" } else { "off" }));
+                }
+                EditorRequest::SetPlayMode { playing } => {
+                    let _ = self.set_play_mode(playing);
+                }
+                EditorRequest::SavePrefab { entity_bits, path } => {
+                    let target = Entity::try_from_bits(entity_bits)
+                        .unwrap_or(self.scene_bridge.selected_entity);
+                    match self.scene_bridge.capture_prefab(&self.world, target) {
+                        Ok(prefab) => match scene_io::save_prefab_file(Path::new(&path), &prefab) {
+                            Ok(bytes) => self.scene_bridge.push_log(format!(
+                                "Saved prefab '{}' ({} entities, {bytes} B) -> {path}",
+                                prefab.root_name,
+                                prefab.entities.len()
+                            )),
+                            Err(e) => {
+                                eprintln!("[engine_host] SavePrefab write error: {e}");
+                                self.scene_bridge.push_log(format!("SavePrefab failed: {e}"));
+                            }
+                        },
+                        Err(e) => {
+                            eprintln!("[engine_host] SavePrefab capture error: {e}");
+                            self.scene_bridge.push_log(format!("SavePrefab failed: {e}"));
+                        }
+                    }
+                }
+                EditorRequest::InstantiatePrefab { path, offset } => {
+                    match scene_io::load_prefab_file(Path::new(&path)) {
+                        Ok(prefab) => {
+                            if let Err(e) = self.scene_bridge.instantiate_prefab(&mut self.world, &prefab, offset) {
+                                eprintln!("[engine_host] InstantiatePrefab error: {e}");
+                                self.scene_bridge.push_log(format!("InstantiatePrefab failed: {e}"));
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[engine_host] InstantiatePrefab load error: {e}");
+                            self.scene_bridge.push_log(format!("InstantiatePrefab failed: {e}"));
+                        }
+                    }
+                }
+                EditorRequest::SetPostProcess {
+                    exposure,
+                    bloom_intensity,
+                    vignette_strength,
+                    fog_density,
+                } => {
+                    if let Err(e) = self.scene_bridge.set_post_process(
+                        exposure,
+                        bloom_intensity,
+                        vignette_strength,
+                        fog_density,
+                    ) {
+                        eprintln!("[engine_host] SetPostProcess error: {e}");
+                        self.scene_bridge.push_log(format!("SetPostProcess failed: {e}"));
+                    }
+                }
+                EditorRequest::Ping | EditorRequest::GetState => {}
+            }
+        }
+
+        if let Some((w, h)) = latest_resize
+            && let Err(e) = self.resize_viewport(w, h)
+        {
+            eprintln!("[engine_host] Resize viewport({w}x{h}) error: {e}");
+            self.scene_bridge
+                .push_log(format!("Resize viewport({w}x{h}) failed: {e}"));
+        }
+
+        if had_requests {
+            self.publish_ipc_state();
+        }
+    }
+
+    fn run_one_sim_tick(&mut self, dt: f32) -> bool {
+        let mut survived = true;
+        let run_result = panic::catch_unwind(AssertUnwindSafe(|| {
+            self.schedule.run(&mut self.world);
+        }));
+
+        if let Err(payload) = run_result {
+            survived = false;
+            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "<non-string panic payload>".to_string()
+            };
+            println!("[engine_host] CAUGHT cross-FFI panic safely (host still alive): {msg}");
+            self.scene_bridge
+                .push_log(format!("CAUGHT panic: {msg}"));
+        }
+
+        self.world.resource_mut::<CameraState>().step(dt);
+        self.world
+            .resource_mut::<Messages<PlaySoundMessage>>()
+            .update();
+        self.world.resource_mut::<TickCount>().0 += 1;
+        survived
+    }
+
+    fn set_play_mode(&mut self, playing: bool) -> usize {
+        if playing {
+            if !self.is_playing {
+                self.pie_snapshot = Some(self.scene_bridge.capture_scene_file(&self.world));
+                self.is_playing = true;
+                self.paused = false;
+                self.scene_bridge.push_log("Entered Play-in-Editor (PIE) mode");
+            }
+            self.scene_bridge.featured_count()
+        } else {
+            self.is_playing = false;
+            if let Some(snap) = self.pie_snapshot.take() {
+                let restored = self.scene_bridge.restore_scene_exact(&mut self.world, &snap);
+                self.scene_bridge
+                    .push_log(format!("Exited PIE mode (restored {restored} entities)"));
+                restored
+            } else {
+                self.scene_bridge.featured_count()
+            }
+        }
+    }
+
+    fn step_frame(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = now
+            .duration_since(self.last_frame_instant)
+            .as_secs_f32()
+            .clamp(0.0005, 0.1);
+        self.last_frame_instant = now;
+        let inst_fps = 1.0 / dt;
+        self.smoothed_fps = if self.smoothed_fps <= 0.1 {
+            inst_fps
+        } else {
+            self.smoothed_fps * 0.92 + inst_fps * 0.08
+        };
+
+        let t_sim = Instant::now();
+        let survived = if !self.paused {
+            self.run_one_sim_tick(dt)
+        } else {
+            true
+        };
+        let sim_ms = t_sim.elapsed().as_secs_f32() * 1000.0;
+
+        let t_render = Instant::now();
+        self.step_render_frame();
+        let render_ms = t_render.elapsed().as_secs_f32() * 1000.0;
+
+        let total_ms = now.elapsed().as_secs_f32() * 1000.0;
+        self.profiler.record(sim_ms, render_ms, total_ms);
+
+        let dyn_reg = self.logic_plugin.as_ref().map(|p| &p.type_registry);
+        self.scene_bridge
+            .maybe_refresh(&self.world, ENTITY_COUNT, dyn_reg);
+        self.publish_ipc_state();
+        survived
+    }
+
+    fn print_status(&self) {
+        let tick = self.world.resource::<TickCount>().0;
+        let pos = self
+            .world
+            .get::<Position>(self.sample_entity)
+            .copied()
+            .unwrap_or(Position { x: -1.0, y: -1.0 });
+        let audio_played = self.world.resource::<AudioMetrics>().played_count;
+        let pending_audio_msgs = self
+            .world
+            .resource::<Messages<PlaySoundMessage>>()
+            .len();
+        let workers = self
+            .world
+            .resource::<WorkerThreadStats>()
+            .unique_thread_count();
+        let logic_name = self
+            .logic_plugin
+            .as_ref()
+            .map(|p| p.name.as_str())
+            .unwrap_or("NONE");
+        let audio_name = self
+            .audio_plugin
+            .as_ref()
+            .map(|p| p.name.as_str())
+            .unwrap_or("NONE");
+        let physics_name = self
+            .physics_plugin
+            .as_ref()
+            .map(|p| p.name.as_str())
+            .unwrap_or("NONE");
+        let phys = self.world.resource::<PhysicsMetrics>();
+        let spatial_name = self
+            .spatial_audio_plugin
+            .as_ref()
+            .map(|p| p.name.as_str())
+            .unwrap_or("NONE");
+        let sp_tel = self.world.resource::<SpatialAudioTelemetry>();
+
+        let selected_name = self.scene_bridge.selected_entity_name(&self.world);
+        let parented_count = self.scene_bridge.parented_entities_count(&self.world);
+        let play_str = if self.is_playing { "play" } else { "edit" };
+        println!(
+            "[STATUS] tick={tick} pos0=({:.1},{:.1}) reloads={} workers_seen={} audio_played={} audio_buf_len={} logic={} audio={} physics={physics_name} phys_steps={} phys_bounces={} spatial_audio={spatial_name} spatial_frames={} spatial_voices={} spatial_db={:.1} spatial_dev={} spatial_dev_frames={} featured_entities={} selected={selected_name} parented_entities={parented_count} play_mode={play_str}",
+            pos.x,
+            pos.y,
+            self.reload_count,
+            workers,
+            audio_played,
+            pending_audio_msgs,
+            logic_name,
+            audio_name,
+            phys.steps,
+            phys.bounces,
+            sp_tel.mixed_frames,
+            sp_tel.voices_triggered,
+            sp_tel.last_peak_db,
+            if sp_tel.device_active { "on" } else { "off" },
+            sp_tel.device_frames_played,
+            self.scene_bridge.featured_count()
+        );
+    }
+
+    fn print_render_status(&self) {
+        if let Some(ref rt) = self.render_runtime {
+            let desc = rt
+                .surface_ring
+                .latest_descriptor()
+                .unwrap_or_else(ExternalSlotDescriptor::default);
+            let val_errs = rt.surface_ring.validation_error_count(&rt.gpu.device);
+            let render_name = rt
+                .plugin
+                .as_ref()
+                .map(|p| p.name.as_str())
+                .unwrap_or("NONE");
+            let sm = rt.gpu_pool.shadow_map_size();
+            let dyn_insts = self
+                .scene_bridge
+                .collect_dynamic_instances(&self.world, rt.default_glb_mesh_id);
+            let dyn_count = dyn_insts.len();
+            let dyn_glb_count = dyn_insts.iter().filter(|i| i.mesh_id != 0).count();
+            let pl_count = self.scene_bridge.collect_point_lights(&self.world).len();
+            let dbg_flag = if self.scene_bridge.debug_overlay_enabled { "on" } else { "off" };
+            let prof = self.profiler.stats();
+            println!(
+                "[RENDER_STATUS] plugin={render_name} version={} gen={} frame_seq={} size={}x{} tex={} fence={} fence_val={} vram_mb={} vram_creation_count={} render_reloads={} dx12_val_errs={val_errs} fps={:.1} uploaded_meshes={} shadow_map={sm}x{sm} textures={} ktx2_textures={} dynamic_instances={dyn_count} dynamic_glb_instances={dyn_glb_count} point_lights={pl_count} skybox=on debug_overlay={dbg_flag} exposure={:.2} fog={:.3} p95_ms={:.2} hdr_post=on",
+                desc.render_version,
+                desc.generation,
+                desc.frame_seq,
+                desc.width,
+                desc.height,
+                desc.texture_handle_name,
+                desc.fence_handle_name,
+                desc.fence_value,
+                rt.gpu_pool.total_vram_bytes() / (1024 * 1024),
+                rt.gpu_pool.creation_count(),
+                rt.render_reloads,
+                self.smoothed_fps,
+                rt.gpu_pool.uploaded_mesh_count(),
+                rt.gpu_pool.texture_count(),
+                rt.gpu_pool.ktx2_texture_count(),
+                self.scene_bridge.exposure,
+                self.scene_bridge.fog_density,
+                prof.p95_frame_ms
+            );
+        } else {
+            println!("[RENDER_STATUS] disabled");
+        }
+    }
+
+    fn load_pbr_ktx2_into_runtime(
+        &mut self,
+        albedo_path: &Path,
+        mr_path: &Path,
+    ) -> Result<(u32, u32), String> {
+        let Some(ref mut rt) = self.render_runtime else {
+            return Err("render runtime is disabled".to_string());
+        };
+        if !albedo_path.exists() || !mr_path.exists() {
+            ktx2_loader::write_procedural_pbr_ktx2_pair(albedo_path, mr_path, 64)?;
+        }
+        let albedo = ktx2_loader::load_ktx2_file(albedo_path)?;
+        let mr = ktx2_loader::load_ktx2_file(mr_path)?;
+        rt.gpu_pool.replace_material_textures(
+            &rt.gpu.device,
+            &rt.gpu.queue,
+            albedo.width,
+            albedo.height,
+            &albedo.rgba8,
+            albedo.color_space == ktx2_loader::Ktx2ColorSpace::Srgb,
+            mr.width,
+            mr.height,
+            &mr.rgba8,
+        );
+        self.scene_bridge.push_log(format!(
+            "Loaded KTX2 PBR pair ({}x{})",
+            albedo.width, albedo.height
+        ));
+        Ok((albedo.width, albedo.height))
+    }
+
+    fn shutdown(&mut self) {
+        self.ipc_server = None;
+        self.schedule = Schedule::default();
+
+        if let Some(mut rt) = self.render_runtime.take() {
+            let _ = rt.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            if let Some(old) = rt.plugin.take() {
+                let old_dir = old.shadow_dir.clone();
+                drop(old);
+                let _ = fs::remove_dir_all(old_dir);
+            }
+        }
+
+        if let Some(old) = self.physics_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
+        if let Some(old) = self.spatial_audio_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
+        if let Some(old) = self.audio_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
+        if let Some(old) = self.logic_plugin.take() {
+            let _ = capture_and_remove_dynamic_components(&mut self.world, &old.type_registry);
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
+        println!("[engine_host] Clean shutdown complete.");
+    }
+}
+
+fn run_script_mode(host: &mut EngineHost) {
+    println!("[engine_host] Script mode ready.");
+    let _ = io::stdout().flush();
+
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(raw) = line else {
+            break;
+        };
+        let cmd = raw.trim();
+        if cmd.is_empty() {
+            continue;
+        }
+        let mut parts = cmd.splitn(2, ' ');
+        let verb = parts.next().unwrap_or("");
+        let arg = parts.next().map(str::trim).unwrap_or("");
+
+        host.drain_ipc_requests();
+
+        match verb {
+            "tick" => {
+                let n: u64 = arg.parse().unwrap_or(1);
+                for _ in 0..n {
+                    host.step_frame();
+                }
+                println!("[OK] tick {n}");
+            }
+            "status" => {
+                host.print_status();
+                println!("[OK] status");
+            }
+            "render_status" => {
+                host.print_render_status();
+                println!("[OK] render_status");
+            }
+            "reload" => {
+                let path = host.default_plugin_path("plugin_logic");
+                match host.reload_logic_from(&path) {
+                    Ok(_) => println!("[OK] reload"),
+                    Err(e) => println!("[ERR] reload: {e}"),
+                }
+            }
+            "reload_path" => {
+                let path = PathBuf::from(arg);
+                match host.reload_logic_from(&path) {
+                    Ok(_) => println!("[OK] reload_path"),
+                    Err(e) => println!("[ERR] reload_path: {e}"),
+                }
+            }
+            "reload_render" => {
+                let path = host.default_plugin_path("plugin_render");
+                match host.reload_render_from(&path) {
+                    Ok(_) => println!("[OK] reload_render"),
+                    Err(e) => println!("[ERR] reload_render: {e}"),
+                }
+            }
+            "reload_render_path" => {
+                let path = PathBuf::from(arg);
+                match host.reload_render_from(&path) {
+                    Ok(_) => println!("[OK] reload_render_path"),
+                    Err(e) => println!("[ERR] reload_render_path: {e}"),
+                }
+            }
+            "toggle_render" => match host.toggle_render() {
+                Ok(enabled) => println!("[OK] toggle_render enabled={enabled}"),
+                Err(e) => println!("[ERR] toggle_render: {e}"),
+            },
+            "resize" => {
+                let dims: Vec<u32> = arg
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<u32>().ok())
+                    .collect();
+                if dims.len() == 2 {
+                    match host.resize_viewport(dims[0], dims[1]) {
+                        Ok(_) => println!("[OK] resize {}x{}", dims[0], dims[1]),
+                        Err(e) => println!("[ERR] resize: {e}"),
+                    }
+                } else {
+                    println!("[ERR] resize expects: resize <width> <height>");
+                }
+            }
+            "try_load_bad" => {
+                let path = PathBuf::from(arg);
+                match host.load_plugin_from_path(&path, "bad_probe", None) {
+                    Ok(_) => println!("[ERR] unexpected load success for bad plugin"),
+                    Err(e) => println!("[OK] rejected bad plugin: {e}"),
+                }
+            }
+            "toggle_audio" => match host.toggle_audio() {
+                Ok(enabled) => println!("[OK] toggle_audio enabled={enabled}"),
+                Err(e) => println!("[ERR] toggle_audio: {e}"),
+            },
+            "toggle_physics" => match host.toggle_physics() {
+                Ok(enabled) => println!("[OK] toggle_physics enabled={enabled}"),
+                Err(e) => println!("[ERR] toggle_physics: {e}"),
+            },
+            "toggle_spatial_audio" => match host.toggle_spatial_audio() {
+                Ok(enabled) => println!("[OK] toggle_spatial_audio enabled={enabled}"),
+                Err(e) => println!("[ERR] toggle_spatial_audio: {e}"),
+            },
+            "export_audio_wav" => {
+                let path = PathBuf::from(arg);
+                match host.export_audio_wav(&path) {
+                    Ok(bytes) => println!("[OK] export_audio_wav bytes={bytes}"),
+                    Err(e) => println!("[ERR] export_audio_wav: {e}"),
+                }
+            }
+            "reload_physics" => match host.reload_physics() {
+                Ok(_) => println!("[OK] reload_physics"),
+                Err(e) => println!("[ERR] reload_physics: {e}"),
+            },
+            "load_glb" => {
+                let path = PathBuf::from(arg);
+                match host.load_glb_into_runtime(&path) {
+                    Ok(id) => println!("[OK] load_glb id={id}"),
+                    Err(e) => println!("[ERR] load_glb: {e}"),
+                }
+            }
+            "load_pbr_ktx2" => {
+                let paths: Vec<&str> = arg.split_whitespace().collect();
+                if paths.len() == 2 {
+                    let albedo_path = PathBuf::from(paths[0]);
+                    let mr_path = PathBuf::from(paths[1]);
+                    match host.load_pbr_ktx2_into_runtime(&albedo_path, &mr_path) {
+                        Ok((w, h)) => println!("[OK] load_pbr_ktx2 size={w}x{h} ktx2_textures=2"),
+                        Err(e) => println!("[ERR] load_pbr_ktx2: {e}"),
+                    }
+                } else {
+                    println!("[ERR] load_pbr_ktx2 expects: load_pbr_ktx2 <albedo.ktx2> <mr.ktx2>");
+                }
+            }
+            "save_scene" => {
+                let path = PathBuf::from(arg);
+                let scene = host.scene_bridge.capture_scene_file(&host.world);
+                match scene_io::save_scene_file(&path, &scene) {
+                    Ok(bytes) => println!(
+                        "[OK] save_scene entities={} bytes={bytes}",
+                        scene.entities.len()
+                    ),
+                    Err(e) => println!("[ERR] save_scene: {e}"),
+                }
+            }
+            "load_scene" => {
+                let path = PathBuf::from(arg);
+                match scene_io::load_scene_file(&path) {
+                    Ok(scene) => {
+                        let count = host.scene_bridge.apply_scene_file(&mut host.world, &scene);
+                        println!("[OK] load_scene entities={count}");
+                    }
+                    Err(e) => println!("[ERR] load_scene: {e}"),
+                }
+            }
+            "spawn_entity" => {
+                let name = if arg.is_empty() {
+                    "SpawnedEntity".to_string()
+                } else {
+                    arg.to_string()
+                };
+                match host.scene_bridge.spawn_scene_entity(
+                    &mut host.world,
+                    name.clone(),
+                    "mesh".to_string(),
+                    [0.0, 0.5, 0.0],
+                ) {
+                    Ok(e) => println!(
+                        "[OK] spawn_entity name={name} bits={} featured={}",
+                        e.to_bits(),
+                        host.scene_bridge.featured_count()
+                    ),
+                    Err(e) => println!("[ERR] spawn_entity: {e}"),
+                }
+            }
+            "despawn_selected" => {
+                let bits = host.scene_bridge.selected_entity.to_bits();
+                match host.scene_bridge.despawn_scene_entity(&mut host.world, bits) {
+                    Ok(name) => println!(
+                        "[OK] despawn_selected name={name} featured={}",
+                        host.scene_bridge.featured_count()
+                    ),
+                    Err(e) => println!("[ERR] despawn_selected: {e}"),
+                }
+            }
+            "duplicate_selected" => {
+                let bits = host.scene_bridge.selected_entity.to_bits();
+                match host.scene_bridge.duplicate_scene_entity(&mut host.world, bits) {
+                    Ok(e) => println!(
+                        "[OK] duplicate_selected bits={} featured={}",
+                        e.to_bits(),
+                        host.scene_bridge.featured_count()
+                    ),
+                    Err(e) => println!("[ERR] duplicate_selected: {e}"),
+                }
+            }
+            "spawn_orb" => {
+                let name = if arg.is_empty() {
+                    "SpawnedOrb".to_string()
+                } else {
+                    arg.to_string()
+                };
+                match host.scene_bridge.spawn_scene_entity(
+                    &mut host.world,
+                    name.clone(),
+                    "orb".to_string(),
+                    [-1.6, 0.45, -0.2],
+                ) {
+                    Ok(e) => println!(
+                        "[OK] spawn_orb name={name} bits={} featured={}",
+                        e.to_bits(),
+                        host.scene_bridge.featured_count()
+                    ),
+                    Err(e) => println!("[ERR] spawn_orb: {e}"),
+                }
+            }
+            "pick_uv" => {
+                let nums: Vec<f32> = arg
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() == 2 {
+                    let cam = host.world.resource::<CameraState>().clone();
+                    let (w, h) = host
+                        .render_runtime
+                        .as_ref()
+                        .map(|rt| rt.surface_ring.size())
+                        .unwrap_or(host.initial_size);
+                    let aspect = (w.max(1) as f32) / (h.max(1) as f32);
+                    match host
+                        .scene_bridge
+                        .pick_entity_at_uv(&host.world, &cam, aspect, [nums[0], nums[1]])
+                    {
+                        Some((e, name)) => {
+                            println!("[OK] pick_uv hit={name} bits={}", e.to_bits());
+                        }
+                        None => println!("[OK] pick_uv hit=NONE"),
+                    }
+                } else {
+                    println!("[ERR] pick_uv expects: pick_uv <u> <v>");
+                }
+            }
+            "set_material" => {
+                let nums: Vec<f32> = arg
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() == 5 {
+                    let bits = host.scene_bridge.selected_entity.to_bits();
+                    let dyn_reg = host.logic_plugin.as_ref().map(|p| &p.type_registry);
+                    let r1 = host.scene_bridge.set_component_field(
+                        &mut host.world,
+                        bits,
+                        "engine_sdk::MaterialPbr",
+                        "base_color",
+                        engine_ipc::FieldValueDto::Vec3([nums[0], nums[1], nums[2]]),
+                        dyn_reg,
+                    );
+                    let r2 = host.scene_bridge.set_component_field(
+                        &mut host.world,
+                        bits,
+                        "engine_sdk::MaterialPbr",
+                        "metallic",
+                        engine_ipc::FieldValueDto::F32(nums[3]),
+                        dyn_reg,
+                    );
+                    let r3 = host.scene_bridge.set_component_field(
+                        &mut host.world,
+                        bits,
+                        "engine_sdk::MaterialPbr",
+                        "roughness",
+                        engine_ipc::FieldValueDto::F32(nums[4]),
+                        dyn_reg,
+                    );
+                    match (r1, r2, r3) {
+                        (Ok(()), Ok(()), Ok(())) => println!(
+                            "[OK] set_material rgb=({:.2},{:.2},{:.2}) metallic={:.2} roughness={:.2}",
+                            nums[0], nums[1], nums[2], nums[3], nums[4]
+                        ),
+                        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                            println!("[ERR] set_material: {e}");
+                        }
+                    }
+                } else {
+                    println!("[ERR] set_material expects: set_material <r> <g> <b> <metallic> <roughness>");
+                }
+            }
+            "spawn_light" => {
+                let name = if arg.is_empty() {
+                    "PointLight_01".to_string()
+                } else {
+                    arg.to_string()
+                };
+                match host.scene_bridge.spawn_scene_entity(
+                    &mut host.world,
+                    name.clone(),
+                    "point_light".to_string(),
+                    [-1.5, 2.0, 1.5],
+                ) {
+                    Ok(e) => println!(
+                        "[OK] spawn_light name={name} bits={} featured={}",
+                        e.to_bits(),
+                        host.scene_bridge.featured_count()
+                    ),
+                    Err(e) => println!("[ERR] spawn_light: {e}"),
+                }
+            }
+            "set_point_light" => {
+                let nums: Vec<f32> = arg
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() == 5 {
+                    let bits = host.scene_bridge.selected_entity.to_bits();
+                    let dyn_reg = host.logic_plugin.as_ref().map(|p| &p.type_registry);
+                    let r1 = host.scene_bridge.set_component_field(
+                        &mut host.world,
+                        bits,
+                        "engine_sdk::PointLight3D",
+                        "color",
+                        engine_ipc::FieldValueDto::Vec3([nums[0], nums[1], nums[2]]),
+                        dyn_reg,
+                    );
+                    let r2 = host.scene_bridge.set_component_field(
+                        &mut host.world,
+                        bits,
+                        "engine_sdk::PointLight3D",
+                        "intensity",
+                        engine_ipc::FieldValueDto::F32(nums[3]),
+                        dyn_reg,
+                    );
+                    let r3 = host.scene_bridge.set_component_field(
+                        &mut host.world,
+                        bits,
+                        "engine_sdk::PointLight3D",
+                        "range",
+                        engine_ipc::FieldValueDto::F32(nums[4]),
+                        dyn_reg,
+                    );
+                    match (r1, r2, r3) {
+                        (Ok(()), Ok(()), Ok(())) => println!(
+                            "[OK] set_point_light rgb=({:.2},{:.2},{:.2}) intensity={:.2} range={:.2}",
+                            nums[0], nums[1], nums[2], nums[3], nums[4]
+                        ),
+                        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                            println!("[ERR] set_point_light: {e}");
+                        }
+                    }
+                } else {
+                    println!("[ERR] set_point_light expects: set_point_light <r> <g> <b> <intensity> <range>");
+                }
+            }
+            "camera_control" => {
+                let nums: Vec<f32> = arg
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() == 5 {
+                    let mut cam = host.world.resource_mut::<CameraState>();
+                    cam.apply_orbit_pan_zoom(nums[0], nums[1], nums[2], nums[3], nums[4]);
+                    println!(
+                        "[OK] camera_control pos=({:.2},{:.2},{:.2}) yaw={:.2} pitch={:.2}",
+                        cam.position.x, cam.position.y, cam.position.z, cam.yaw, cam.pitch
+                    );
+                } else {
+                    println!("[ERR] camera_control expects: camera_control <orbit_yaw> <orbit_pitch> <pan_r> <pan_u> <zoom>");
+                }
+            }
+            "set_parent" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if parts.len() == 2 {
+                    let child_name = parts[0];
+                    let parent_name = if parts[1].eq_ignore_ascii_case("NONE") {
+                        String::new()
+                    } else {
+                        parts[1].to_string()
+                    };
+                    if let Some(child_ent) = host.scene_bridge.find_featured_by_name(&host.world, child_name) {
+                        match host.scene_bridge.set_parent_by_name(&mut host.world, child_ent, parent_name.clone()) {
+                            Ok(()) => {
+                                let world_pos = host
+                                    .scene_bridge
+                                    .resolve_world_trs(&host.world, child_ent)
+                                    .map(|(p, _, _, _)| p)
+                                    .unwrap_or_default();
+                                println!(
+                                    "[OK] set_parent child={child_name} parent={} world_pos=({:.2},{:.2},{:.2})",
+                                    if parent_name.is_empty() { "NONE" } else { &parent_name },
+                                    world_pos.x,
+                                    world_pos.y,
+                                    world_pos.z
+                                );
+                            }
+                            Err(e) => println!("[ERR] set_parent: {e}"),
+                        }
+                    } else {
+                        println!("[ERR] set_parent: child '{child_name}' not found");
+                    }
+                } else {
+                    println!("[ERR] set_parent expects: set_parent <child_name> <parent_name|NONE>");
+                }
+            }
+            "toggle_debug_overlay" => {
+                let enabled = !arg.eq_ignore_ascii_case("off");
+                host.scene_bridge.debug_overlay_enabled = enabled;
+                println!("[OK] toggle_debug_overlay enabled={enabled}");
+            }
+            "play_mode" => {
+                if arg.eq_ignore_ascii_case("start") {
+                    let _ = host.set_play_mode(true);
+                    println!("[OK] play_mode state=play");
+                } else if arg.eq_ignore_ascii_case("stop") {
+                    let restored = host.set_play_mode(false);
+                    println!("[OK] play_mode state=edit restored={restored}");
+                } else {
+                    println!("[ERR] play_mode expects: play_mode <start|stop>");
+                }
+            }
+            "save_prefab" => {
+                let path = arg.trim();
+                if path.is_empty() {
+                    println!("[ERR] save_prefab expects: save_prefab <path>");
+                } else {
+                    let target = host.scene_bridge.selected_entity;
+                    match host.scene_bridge.capture_prefab(&host.world, target) {
+                        Ok(prefab) => match scene_io::save_prefab_file(Path::new(path), &prefab) {
+                            Ok(bytes) => println!(
+                                "[OK] save_prefab root={} entities={} bytes={bytes}",
+                                prefab.root_name,
+                                prefab.entities.len()
+                            ),
+                            Err(e) => println!("[ERR] save_prefab: {e}"),
+                        },
+                        Err(e) => println!("[ERR] save_prefab: {e}"),
+                    }
+                }
+            }
+            "instantiate_prefab" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if parts.len() == 4 {
+                    let path = parts[0];
+                    let offset = [
+                        parts[1].parse::<f32>().unwrap_or(0.0),
+                        parts[2].parse::<f32>().unwrap_or(0.0),
+                        parts[3].parse::<f32>().unwrap_or(0.0),
+                    ];
+                    match scene_io::load_prefab_file(Path::new(path)) {
+                        Ok(prefab) => match host.scene_bridge.instantiate_prefab(&mut host.world, &prefab, offset) {
+                            Ok(spawned) => println!("[OK] instantiate_prefab spawned={}", spawned.len()),
+                            Err(e) => println!("[ERR] instantiate_prefab: {e}"),
+                        },
+                        Err(e) => println!("[ERR] instantiate_prefab: {e}"),
+                    }
+                } else {
+                    println!("[ERR] instantiate_prefab expects: instantiate_prefab <path> <ox> <oy> <oz>");
+                }
+            }
+            "set_post_process" => {
+                let nums: Vec<f32> = arg
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() == 4 {
+                    match host.scene_bridge.set_post_process(nums[0], nums[1], nums[2], nums[3]) {
+                        Ok(()) => println!(
+                            "[OK] set_post_process exposure={:.2} bloom={:.2} vignette={:.2} fog={:.3}",
+                            host.scene_bridge.exposure,
+                            host.scene_bridge.bloom_intensity,
+                            host.scene_bridge.vignette_strength,
+                            host.scene_bridge.fog_density
+                        ),
+                        Err(e) => println!("[ERR] set_post_process: {e}"),
+                    }
+                } else {
+                    println!("[ERR] set_post_process expects: set_post_process <exposure> <bloom> <vignette> <fog>");
+                }
+            }
+            "panic_test" => {
+                host.world.resource_mut::<PanicTrigger>().armed = true;
+                let survived_no_panic = host.step_frame();
+                println!("[OK] panic_test caught={}", !survived_no_panic);
+            }
+            "quit" | "q" => {
+                println!("[OK] quit");
+                let _ = io::stdout().flush();
+                break;
+            }
+            other => {
+                println!("[ERR] unknown command: {other}");
+            }
+        }
+        let _ = io::stdout().flush();
+    }
+}
+
+fn run_interactive_mode(host: &mut EngineHost, target_fps: u32) {
+    println!(
+        "[engine_host] Interactive mode: [r] reload logic | [x] reload render | [v] toggle render | [a] toggle audio | [p] panic test | [s] status | [q] quit + Enter"
+    );
+
+    let (tx, rx) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        let stdin = io::stdin();
+        for line in stdin.lock().lines() {
+            match line {
+                Ok(cmd) => {
+                    if tx.send(cmd.trim().to_string()).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let frame_budget = if target_fps > 0 {
+        Some(Duration::from_secs_f64(1.0 / target_fps as f64))
+    } else {
+        None
+    };
+
+    loop {
+        let frame_start = Instant::now();
+        host.step_frame();
+        host.drain_ipc_requests();
+
+        while let Ok(cmd) = rx.try_recv() {
+            match cmd.as_str() {
+                "r" | "reload" => {
+                    let path = host.default_plugin_path("plugin_logic");
+                    if let Err(e) = host.reload_logic_from(&path) {
+                        eprintln!("[engine_host] Reload logic failed: {e}");
+                    }
+                }
+                "x" | "reload_render" => {
+                    let path = host.default_plugin_path("plugin_render");
+                    if let Err(e) = host.reload_render_from(&path) {
+                        eprintln!("[engine_host] Reload render failed: {e}");
+                    }
+                }
+                "v" | "toggle_render" => {
+                    if let Err(e) = host.toggle_render() {
+                        eprintln!("[engine_host] Toggle render failed: {e}");
+                    }
+                }
+                "a" | "toggle_audio" => {
+                    if let Err(e) = host.toggle_audio() {
+                        eprintln!("[engine_host] Toggle audio failed: {e}");
+                    }
+                }
+                "p" | "panic" => {
+                    host.world.resource_mut::<PanicTrigger>().armed = true;
+                }
+                "s" | "status" => {
+                    host.print_status();
+                    host.print_render_status();
+                }
+                "q" | "quit" => return,
+                "" => {}
+                other => println!("[engine_host] Unknown command '{other}' (use r/x/v/a/p/s/q)"),
+            }
+        }
+
+        if let Some(budget) = frame_budget {
+            let elapsed = frame_start.elapsed();
+            if elapsed < budget {
+                thread::sleep(budget - elapsed);
+            }
+        }
+    }
+}
+
+fn parse_size(raw: &str) -> Option<(u32, u32)> {
+    let mut it = raw.split(['x', 'X']);
+    let w = it.next()?.parse::<u32>().ok()?;
+    let h = it.next()?.parse::<u32>().ok()?;
+    Some((w.clamp(16, 4096), h.clamp(16, 4096)))
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let script_mode = args.iter().any(|a| a == "--script");
+    let enable_render = args.iter().any(|a| a == "--render");
+    let enable_physics = args.iter().any(|a| a == "--physics");
+    let enable_ipc = enable_render || args.iter().any(|a| a == "--ipc");
+    let dx12_validation = args.iter().any(|a| a == "--dx12-validation")
+        || env::var("ENGINE_DX12_VALIDATION").as_deref() == Ok("1");
+
+    let initial_size = args
+        .windows(2)
+        .find(|w| w[0] == "--size")
+        .and_then(|w| parse_size(&w[1]))
+        .unwrap_or((1280, 720));
+
+    let target_fps = args
+        .windows(2)
+        .find(|w| w[0] == "--fps")
+        .and_then(|w| w[1].parse::<u32>().ok())
+        .unwrap_or(if enable_render { 120 } else { 60 });
+
+    let pipe_name = args
+        .windows(2)
+        .find(|w| w[0] == "--pipe")
+        .map(|w| w[1].clone());
+
+    let mut host = EngineHost::new(dx12_validation, initial_size);
+    if let Err(e) = host.load_initial_logic() {
+        eprintln!("[engine_host] Fatal: failed to load initial plugin_logic: {e}");
+        std::process::exit(1);
+    }
+
+    if enable_physics {
+        if let Err(e) = host.toggle_physics() {
+            eprintln!("[engine_host] Warning: failed to attach plugin_physics: {e}");
+        }
+    }
+    if enable_render {
+        if let Err(e) = host.ensure_render_runtime() {
+            eprintln!("[engine_host] Fatal: failed to initialize DX12 render runtime: {e}");
+            std::process::exit(1);
+        }
+    }
+    if enable_ipc {
+        host.enable_ipc(pipe_name);
+    }
+
+    if script_mode {
+        run_script_mode(&mut host);
+    } else {
+        run_interactive_mode(&mut host, target_fps);
+    }
+
+    host.shutdown();
+}

@@ -1,0 +1,22 @@
+[package]
+name = "engine_sdk"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["dylib", "rlib"]
+
+[dependencies]
+engine_ipc = { path = "../engine_ipc" }
+bevy_ecs = { workspace = true }
+bevy_tasks = { workspace = true }
+bevy_reflect = { workspace = true }
+serde = { workspace = true }
+ron = { workspace = true }
+glam = { workspace = true }
+# Pin transitive feature sets shared with `wgpu` / `rapier3d` so `cargo build -p plugin_*`
+# produces the exact same `engine_sdk.dll` SVH as `cargo build --workspace`.
+hashbrown = { version = "0.16.1", features = ["default", "equivalent", "raw-entry", "serde"] }
+hashbrown_17 = { package = "hashbrown", version = "0.17.2", default-features = false, features = ["default-hasher", "inline-more"] }
+downcast-rs = { version = "2", features = ["sync"] }
+thiserror = { version = "2", features = ["std"] }

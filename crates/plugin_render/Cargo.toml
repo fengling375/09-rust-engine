@@ -1,0 +1,17 @@
+[package]
+name = "plugin_render"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+shader_v2 = []
+static-link = []
+
+[dependencies]
+engine_sdk = { path = "../engine_sdk" }
+engine_render_sdk = { path = "../engine_render_sdk" }
+bytemuck = { workspace = true }

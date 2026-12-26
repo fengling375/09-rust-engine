@@ -1,0 +1,40 @@
+[package]
+name = "editor_gpui"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+# Standalone workspace for the decoupled editor_gpui OS process (ADR-001).
+# Kept separate from engine's `-C prefer-dynamic=yes` and custom linker-flavor so
+# GPUI native `subsecond` (<500 ms UI hot-reload) stays conflict-free.
+
+[features]
+default = []
+hot-reload = ["gpui/hot-reload"]
+
+[dependencies]
+engine_ipc = { path = "../crates/engine_ipc" }
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+gpui-component = "1.1.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
+[profile.dev]
+panic = "unwind"
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[patch.crates-io]
+gpui = { path = "patches/gpui" }
+gpui_renderer_d3d11 = { path = "patches/gpui_renderer_d3d11" }
