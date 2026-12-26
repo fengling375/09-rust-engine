@@ -1,5 +1,5 @@
 //! Zero-dependency project asset browser scanner for `editor_gpui`.
-//! Discovers `.glb`, `.gltf`, `.ktx2`, and `.ron` assets under `assets/` and `scenes/`.
+//! Discovers `.glb`, `.gltf`, `.ktx2`, `.hdr`, and `.ron` assets under `assets/` and `scenes/`.
 
 use std::fs;
 use std::path::Path;
@@ -10,6 +10,7 @@ pub enum AssetKind {
     Prefab,
     Glb,
     Ktx2,
+    HdrEnv,
 }
 
 impl AssetKind {
@@ -19,6 +20,7 @@ impl AssetKind {
             Self::Prefab => "PFB",
             Self::Glb => "GLB",
             Self::Ktx2 => "KTX2",
+            Self::HdrEnv => "HDR",
         }
     }
 }
@@ -41,6 +43,7 @@ fn classify_extension(path: &Path) -> Option<AssetKind> {
         "ron" => Some(AssetKind::SceneRon),
         "glb" | "gltf" => Some(AssetKind::Glb),
         "ktx2" => Some(AssetKind::Ktx2),
+        "hdr" => Some(AssetKind::HdrEnv),
         _ => None,
     }
 }
@@ -107,17 +110,21 @@ mod tests {
         ));
         fs::create_dir_all(root.join("assets/meshes")).unwrap();
         fs::create_dir_all(root.join("assets/textures")).unwrap();
+        fs::create_dir_all(root.join("assets/env")).unwrap();
         fs::create_dir_all(root.join("scenes")).unwrap();
 
         fs::write(root.join("assets/meshes/hero.glb"), b"glTF").unwrap();
         fs::write(root.join("assets/textures/albedo.ktx2"), b"KTX2").unwrap();
+        fs::write(root.join("assets/env/studio.hdr"), b"#?RADIANCE").unwrap();
         fs::write(root.join("scenes/demo.ron"), b"(version: 1)").unwrap();
         fs::write(root.join("assets/notes.txt"), b"ignore me").unwrap();
 
         let entries = scan_project_assets(&root);
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
         assert_eq!(entries[0].kind, AssetKind::SceneRon);
         assert_eq!(entries[0].rel_path, "scenes/demo.ron");
+        assert_eq!(entries[3].kind, AssetKind::HdrEnv);
+        assert_eq!(entries[3].kind.badge(), "HDR");
         assert_eq!(entries[1].kind, AssetKind::Glb);
         assert_eq!(entries[1].rel_path, "assets/meshes/hero.glb");
         assert_eq!(entries[2].kind, AssetKind::Ktx2);

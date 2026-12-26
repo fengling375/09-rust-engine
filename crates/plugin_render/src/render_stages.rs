@@ -5,8 +5,8 @@ use bytemuck::{Pod, Zeroable};
 use engine_render_sdk::glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
 use engine_render_sdk::wgpu;
 use engine_render_sdk::{
-    CameraState, CubeVertex, GpuBufferKey, GpuResourcePool, MAX_POINT_LIGHTS, PointLightData,
-    RENDER_DEPTH_FORMAT, RenderFrameContext, SceneRenderParams, SHADOW_MAP_SIZE,
+    CSM_CASCADES, CameraState, CubeVertex, GpuBufferKey, GpuResourcePool, MAX_POINT_LIGHTS,
+    PointLightData, RENDER_DEPTH_FORMAT, RenderFrameContext, SceneRenderParams, SHADOW_MAP_SIZE,
 };
 
 pub const HDR_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -58,8 +58,11 @@ struct SkyboxUniforms {
     sky_color: vec4<f32>,
     horizon_color: vec4<f32>,
     ground_color: vec4<f32>,
+    env_params: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> sky: SkyboxUniforms;
+@group(0) @binding(1) var env_hdr_tex: texture_2d<f32>;
+@group(0) @binding(2) var env_hdr_sampler: sampler;
 
 struct SkyVsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -80,22 +83,34 @@ fn vs_sky(@builtin(vertex_index) idx: u32) -> SkyVsOut {
     return out;
 }
 
+fn dir_to_equirect_uv(d: vec3<f32>) -> vec2<f32> {
+    let phi = atan2(d.z, d.x);
+    let theta = acos(clamp(d.y, -1.0, 1.0));
+    return vec2<f32>(phi / 6.2831853 + 0.5, theta / 3.14159265);
+}
+
 @fragment
 fn fs_sky(in: SkyVsOut) -> @location(0) vec4<f32> {
     let near_p = sky.inv_view_proj * vec4<f32>(in.ndc, 0.0, 1.0);
     let far_p = sky.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
     let ray = normalize(far_p.xyz / max(abs(far_p.w), 1e-5) - near_p.xyz / max(abs(near_p.w), 1e-5));
-    let h = clamp(ray.y, -1.0, 1.0);
-    var col = select(
-        mix(sky.horizon_color.rgb, sky.ground_color.rgb, smoothstep(0.0, 0.45, -h)),
-        mix(sky.horizon_color.rgb, sky.sky_color.rgb, smoothstep(0.0, 0.72, h)),
-        h >= 0.0,
-    );
-    if (sky.sun_dir_intensity.w > 0.01) {
-        let sun_dot = max(dot(ray, normalize(sky.sun_dir_intensity.xyz)), 0.0);
-        let halo = pow(sun_dot, 32.0) * 0.25;
-        let disk = smoothstep(0.9985, 0.9996, sun_dot) * 1.4;
-        col = col + vec3<f32>(1.0, 0.94, 0.84) * (halo + disk);
+    var col: vec3<f32>;
+    if (sky.env_params.y > 0.5) {
+        let uv = dir_to_equirect_uv(ray);
+        col = textureSampleLevel(env_hdr_tex, env_hdr_sampler, uv, 0.0).rgb * max(sky.env_params.x, 0.0);
+    } else {
+        let h = clamp(ray.y, -1.0, 1.0);
+        col = select(
+            mix(sky.horizon_color.rgb, sky.ground_color.rgb, smoothstep(0.0, 0.45, -h)),
+            mix(sky.horizon_color.rgb, sky.sky_color.rgb, smoothstep(0.0, 0.72, h)),
+            h >= 0.0,
+        );
+        if (sky.sun_dir_intensity.w > 0.01) {
+            let sun_dot = max(dot(ray, normalize(sky.sun_dir_intensity.xyz)), 0.0);
+            let halo = pow(sun_dot, 32.0) * 0.25;
+            let disk = smoothstep(0.9985, 0.9996, sun_dot) * 1.4;
+            col = col + vec3<f32>(1.0, 0.94, 0.84) * (halo + disk);
+        }
     }
     return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);
 }
@@ -111,7 +126,8 @@ struct ShadowFrameUniforms {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FrameUniforms {
     view_proj: [[f32; 4]; 4],
-    light_view_proj: [[f32; 4]; 4],
+    light_view_proj: [[[f32; 4]; 4]; CSM_CASCADES],
+    csm_splits: [f32; 4],
     camera_pos_time: [f32; 4],
     sun_direction_intensity: [f32; 4],
     sun_color_exposure: [f32; 4],
@@ -120,6 +136,7 @@ struct FrameUniforms {
     shadow_params: [f32; 4],
     point_light_meta: [f32; 4],
     fog_color_density: [f32; 4],
+    ibl_params: [f32; 4],
     point_lights_pos_range: [[f32; 4]; MAX_POINT_LIGHTS],
     point_lights_color_intensity: [[f32; 4]; MAX_POINT_LIGHTS],
 }
@@ -147,6 +164,7 @@ struct SkyboxUniforms {
     sky_color: [f32; 4],
     horizon_color: [f32; 4],
     ground_color: [f32; 4],
+    env_params: [f32; 4],
 }
 
 #[repr(C)]
@@ -209,7 +227,8 @@ pub struct ExtractedScene {
     pub items: Vec<ExtractedDrawItem>,
     pub point_lights: Vec<PointLightData>,
     pub view_proj: Mat4,
-    pub light_view_proj: Mat4,
+    pub light_view_proj: [Mat4; CSM_CASCADES],
+    pub csm_splits: [f32; CSM_CASCADES],
     pub grid_mvp: Mat4,
     pub grid_visible: bool,
     pub gizmo_mvp: Mat4,
@@ -225,6 +244,8 @@ pub struct ExtractedScene {
     pub fog_density: f32,
     pub fog_color: [f32; 3],
     pub fxaa_enabled: bool,
+    pub ibl_intensity: f32,
+    pub env_hdr_active: bool,
     pub camera_position: Vec3,
     pub sun_direction_to_light: Vec3,
     pub sun_visible: bool,
@@ -296,14 +317,15 @@ pub struct RenderResources {
     pub bloom_upsample_pipeline: wgpu::RenderPipeline,
     pub tonemap_composite_pipeline: wgpu::RenderPipeline,
     pub fxaa_pipeline: wgpu::RenderPipeline,
-    shadow_frame_uniform_buffer: wgpu::Buffer,
-    shadow_frame_bind_group: wgpu::BindGroup,
+    shadow_frame_uniform_buffers: [wgpu::Buffer; CSM_CASCADES],
+    shadow_frame_bind_groups: [wgpu::BindGroup; CSM_CASCADES],
     frame_bgl: wgpu::BindGroupLayout,
     frame_uniform_buffer: wgpu::Buffer,
     frame_bind_group: Option<wgpu::BindGroup>,
     frame_bind_group_gen: u64,
+    skybox_bgl: wgpu::BindGroupLayout,
     skybox_uniform_buffer: wgpu::Buffer,
-    skybox_bind_group: wgpu::BindGroup,
+    skybox_bind_group: Option<wgpu::BindGroup>,
     grid_uniform_buffer: wgpu::Buffer,
     grid_bind_group: wgpu::BindGroup,
     gizmo_uniform_buffer: wgpu::Buffer,
@@ -355,7 +377,7 @@ impl RenderResources {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -392,6 +414,22 @@ impl RenderResources {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let draw_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -399,19 +437,23 @@ impl RenderResources {
             entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
         });
 
-        let shadow_frame_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("shadow_frame_uniforms"),
-            size: SHADOW_FRAME_UNIFORM_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let shadow_frame_uniform_buffers: [wgpu::Buffer; CSM_CASCADES] = std::array::from_fn(|_| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow_csm_cascade_uniforms"),
+                size: SHADOW_FRAME_UNIFORM_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
-        let shadow_frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow_frame_bg"),
-            layout: &shadow_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: shadow_frame_uniform_buffer.as_entire_binding(),
-            }],
+        let shadow_frame_bind_groups: [wgpu::BindGroup; CSM_CASCADES] = std::array::from_fn(|i| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow_csm_cascade_bg"),
+                layout: &shadow_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: shadow_frame_uniform_buffers[i].as_entire_binding(),
+                }],
+            })
         });
 
         let shadow_pipeline_layout =
@@ -636,21 +678,31 @@ impl RenderResources {
 
         let skybox_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("pbr_skybox_bgl"),
-            entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT)],
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
         let skybox_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("pbr_skybox_uniforms"),
             size: SKYBOX_UNIFORM_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        });
-        let skybox_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("pbr_skybox_bg"),
-            layout: &skybox_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: skybox_uniform_buffer.as_entire_binding(),
-            }],
         });
         let skybox_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pbr_skybox_pipeline_layout"),
@@ -846,14 +898,15 @@ impl RenderResources {
             bloom_upsample_pipeline,
             tonemap_composite_pipeline,
             fxaa_pipeline,
-            shadow_frame_uniform_buffer,
-            shadow_frame_bind_group,
+            shadow_frame_uniform_buffers,
+            shadow_frame_bind_groups,
             frame_bgl,
             frame_uniform_buffer,
             frame_bind_group: None,
             frame_bind_group_gen: u64::MAX,
+            skybox_bgl,
             skybox_uniform_buffer,
-            skybox_bind_group,
+            skybox_bind_group: None,
             grid_uniform_buffer,
             grid_bind_group,
             gizmo_uniform_buffer,
@@ -978,7 +1031,10 @@ impl RenderResources {
 
     pub fn ensure_frame_bind_group(&mut self, device: &wgpu::Device, pool: &GpuResourcePool) {
         let pool_gen = pool.texture_generation();
-        if self.frame_bind_group.is_some() && self.frame_bind_group_gen == pool_gen {
+        if self.frame_bind_group.is_some()
+            && self.skybox_bind_group.is_some()
+            && self.frame_bind_group_gen == pool_gen
+        {
             return;
         }
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -991,7 +1047,7 @@ impl RenderResources {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(pool.shadow_map_view()),
+                    resource: wgpu::BindingResource::TextureView(pool.shadow_map_array_view()),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -1009,9 +1065,36 @@ impl RenderResources {
                     binding: 5,
                     resource: wgpu::BindingResource::Sampler(pool.material_sampler()),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(pool.env_hdr_view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(pool.env_hdr_sampler()),
+                },
+            ],
+        });
+        let sky_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pbr_skybox_bg"),
+            layout: &self.skybox_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.skybox_uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(pool.env_hdr_view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(pool.env_hdr_sampler()),
+                },
             ],
         });
         self.frame_bind_group = Some(bg);
+        self.skybox_bind_group = Some(sky_bg);
         self.frame_bind_group_gen = pool_gen;
     }
 
@@ -1061,7 +1144,52 @@ fn ortho_rh_zero_to_one(left: f32, right: f32, bottom: f32, top: f32, near: f32,
     )
 }
 
-/// 1. Extract: snapshot renderable data with real viewport aspect & tight sun frustum.
+/// Computes 3-cascade directional shadow map split distances and texel-snapped ortho light matrices.
+pub fn compute_csm_splits_and_matrices(
+    camera_pos: Vec3,
+    camera_forward: Vec3,
+    sun_to_light: Vec3,
+) -> ([f32; CSM_CASCADES], [Mat4; CSM_CASCADES]) {
+    let splits = [7.0_f32, 18.0_f32, 42.0_f32];
+    let half_extents = [5.5_f32, 13.5_f32, 32.0_f32];
+    let focus_offsets = [2.5_f32, 8.5_f32, 20.0_f32];
+    let light_up = if sun_to_light.y.abs() > 0.98 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    let base_view = engine_render_sdk::glam::camera::rh::view::look_to_mat4(
+        Vec3::ZERO,
+        -sun_to_light,
+        light_up,
+    );
+    let inv_base = base_view.inverse();
+    let matrices = std::array::from_fn(|i| {
+        let ext = half_extents[i];
+        let raw_center = camera_pos + camera_forward * focus_offsets[i];
+        // Snap cascade center in light space to texel increments to prevent shadow swimming.
+        let ls = base_view.transform_point3(raw_center);
+        let texel_world = (ext * 2.0) / (SHADOW_MAP_SIZE as f32);
+        let snapped_ls = Vec3::new(
+            (ls.x / texel_world).floor() * texel_world,
+            (ls.y / texel_world).floor() * texel_world,
+            ls.z,
+        );
+        let center = inv_base.transform_point3(snapped_ls);
+        let pullback = (ext * 2.5).max(16.0);
+        let light_pos = center + sun_to_light * pullback;
+        let light_view = engine_render_sdk::glam::camera::rh::view::look_to_mat4(
+            light_pos,
+            -sun_to_light,
+            light_up,
+        );
+        let light_proj = ortho_rh_zero_to_one(-ext, ext, -ext, ext, 0.5, pullback * 2.2);
+        light_proj * light_view
+    });
+    (splits, matrices)
+}
+
+/// 1. Extract: snapshot renderable data with real viewport aspect & 3-cascade CSM sun frustums.
 pub fn extract_scene(input: &SceneExtractInput<'_>, elapsed_secs: f32) -> ExtractedScene {
     let cam = input.camera;
     let proj = engine_render_sdk::glam::camera::rh::proj::directx::perspective(
@@ -1083,20 +1211,8 @@ pub fn extract_scene(input: &SceneExtractInput<'_>, elapsed_secs: f32) -> Extrac
     let view_proj = proj * view;
 
     let sun_to_light = safe_dir(-input.directional_sun_forward, Vec3::Y);
-    let light_target = Vec3::new(0.5, 0.0, 0.0);
-    let light_pos = light_target + sun_to_light * 12.0;
-    let light_up = if sun_to_light.y.abs() > 0.98 {
-        Vec3::Z
-    } else {
-        Vec3::Y
-    };
-    let light_view = engine_render_sdk::glam::camera::rh::view::look_to_mat4(
-        light_pos,
-        -sun_to_light,
-        light_up,
-    );
-    let light_proj = ortho_rh_zero_to_one(-5.5, 5.5, -5.5, 5.5, 0.5, 24.0);
-    let light_view_proj = light_proj * light_view;
+    let (csm_splits, light_view_proj) =
+        compute_csm_splits_and_matrices(cam.position, forward, sun_to_light);
 
     let mut items = input.gltf_items.to_vec();
     let sp = input.scene_params;
@@ -1162,6 +1278,7 @@ pub fn extract_scene(input: &SceneExtractInput<'_>, elapsed_secs: f32) -> Extrac
         point_lights: input.point_lights.iter().take(MAX_POINT_LIGHTS).copied().collect(),
         view_proj,
         light_view_proj,
+        csm_splits,
         grid_mvp: view_proj * grid_model,
         grid_visible: sp.grid_visible,
         gizmo_mvp: view_proj * gizmo_model,
@@ -1177,6 +1294,8 @@ pub fn extract_scene(input: &SceneExtractInput<'_>, elapsed_secs: f32) -> Extrac
         fog_density: sp.fog_density,
         fog_color: sp.fog_color,
         fxaa_enabled: sp.fxaa_enabled,
+        ibl_intensity: sp.ibl_intensity,
+        env_hdr_active: sp.env_hdr_active,
         camera_position: cam.position,
         sun_direction_to_light: sun_to_light,
         sun_visible: input.sun_visible,
@@ -1196,14 +1315,16 @@ pub fn prepare_frame(
     resources.ensure_frame_bind_group(device, pool);
     resources.ensure_draw_slots(device, scene.items.len());
 
-    let shadow_frame_uniforms = ShadowFrameUniforms {
-        light_view_proj: scene.light_view_proj.to_cols_array_2d(),
-    };
-    queue.write_buffer(
-        &resources.shadow_frame_uniform_buffer,
-        0,
-        bytemuck::bytes_of(&shadow_frame_uniforms),
-    );
+    for cascade in 0..CSM_CASCADES {
+        let shadow_frame_uniforms = ShadowFrameUniforms {
+            light_view_proj: scene.light_view_proj[cascade].to_cols_array_2d(),
+        };
+        queue.write_buffer(
+            &resources.shadow_frame_uniform_buffers[cascade],
+            0,
+            bytemuck::bytes_of(&shadow_frame_uniforms),
+        );
+    }
 
     let mut point_lights_pos_range = [[0.0_f32; 4]; MAX_POINT_LIGHTS];
     let mut point_lights_color_intensity = [[0.0_f32; 4]; MAX_POINT_LIGHTS];
@@ -1213,9 +1334,16 @@ pub fn prepare_frame(
         point_lights_color_intensity[i] = [pl.color[0], pl.color[1], pl.color[2], pl.intensity];
     }
 
+    let hdr_active_flag = if scene.env_hdr_active && pool.hdr_env_loaded() { 1.0 } else { 0.0 };
     let frame_uniforms = FrameUniforms {
         view_proj: scene.view_proj.to_cols_array_2d(),
-        light_view_proj: scene.light_view_proj.to_cols_array_2d(),
+        light_view_proj: std::array::from_fn(|i| scene.light_view_proj[i].to_cols_array_2d()),
+        csm_splits: [
+            scene.csm_splits[0],
+            scene.csm_splits[1],
+            scene.csm_splits[2],
+            CSM_CASCADES as f32,
+        ],
         camera_pos_time: [
             scene.camera_position.x,
             scene.camera_position.y,
@@ -1259,6 +1387,7 @@ pub fn prepare_frame(
             scene.fog_color[2],
             scene.fog_density,
         ],
+        ibl_params: [scene.ibl_intensity, hdr_active_flag, 0.0, 0.0],
         point_lights_pos_range,
         point_lights_color_intensity,
     };
@@ -1305,6 +1434,7 @@ pub fn prepare_frame(
             [0.14, 0.18, 0.24, 1.0]
         },
         ground_color: [0.04, 0.04, 0.05, 1.0],
+        env_params: [scene.ibl_intensity, hdr_active_flag, 0.0, 0.0],
     };
     queue.write_buffer(
         &resources.skybox_uniform_buffer,
@@ -1583,13 +1713,13 @@ pub fn execute_render_pass(
 ) {
     let pool: &GpuResourcePool = ctx.gpu_pool;
 
-    // Pass 1: Directional shadow depth pass.
-    {
+    // Pass 1a/1b/1c: 3-Cascade Directional Shadow Map (CSM) depth passes.
+    for cascade in 0..CSM_CASCADES {
         let mut shadow_pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("plugin_render_shadow_pass"),
+            label: Some("plugin_render_csm_shadow_pass"),
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: pool.shadow_map_view(),
+                view: pool.shadow_cascade_view(cascade),
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
@@ -1601,7 +1731,7 @@ pub fn execute_render_pass(
             multiview_mask: None,
         });
         shadow_pass.set_pipeline(&resources.shadow_pipeline);
-        shadow_pass.set_bind_group(0, &resources.shadow_frame_bind_group, &[]);
+        shadow_pass.set_bind_group(0, &resources.shadow_frame_bind_groups[cascade], &[]);
         for queued in sorted_queue {
             let (Some(draw), Some(slot)) = (
                 prepared.draws.get(queued.draw_index),
@@ -1617,7 +1747,11 @@ pub fn execute_render_pass(
         }
     }
 
-    let (Some(frame_bg), Some(pt)) = (&resources.frame_bind_group, &resources.post_targets) else {
+    let (Some(frame_bg), Some(skybox_bg), Some(pt)) = (
+        &resources.frame_bind_group,
+        &resources.skybox_bind_group,
+        &resources.post_targets,
+    ) else {
         return;
     };
 
@@ -1662,7 +1796,7 @@ pub fn execute_render_pass(
         }
 
         pass.set_pipeline(&resources.skybox_pipeline);
-        pass.set_bind_group(0, &resources.skybox_bind_group, &[]);
+        pass.set_bind_group(0, skybox_bg, &[]);
         pass.draw(0..3, 0..1);
 
         if prepared.grid_visible {
@@ -1819,5 +1953,21 @@ mod tests {
             [(1, 1), (1, 1), (1, 1)]
         );
         assert_eq!(std::mem::size_of::<PostUniforms>(), 32);
+    }
+
+    #[test]
+    fn csm_splits_and_matrices_are_finite_and_ordered() {
+        let (splits, mats) = compute_csm_splits_and_matrices(
+            Vec3::new(0.0, 2.0, 6.0),
+            Vec3::new(0.0, -0.2, -0.98).normalize(),
+            Vec3::new(0.45, 0.82, 0.52).normalize(),
+        );
+        assert!(splits[0] > 0.0 && splits[0] < splits[1] && splits[1] < splits[2]);
+        for m in mats {
+            assert!(m.is_finite());
+            assert!(m.determinant().abs() > 1e-9);
+        }
+        assert_ne!(mats[0], mats[1]);
+        assert_ne!(mats[1], mats[2]);
     }
 }

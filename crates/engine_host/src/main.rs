@@ -1,5 +1,6 @@
 mod dxgi_ring;
 mod gltf_loader;
+mod hdr_loader;
 mod ipc_server;
 mod ktx2_loader;
 mod picking;
@@ -1115,6 +1116,8 @@ impl EngineHost {
             fog_density: self.scene_bridge.fog_density,
             frame_time_history_ms: self.profiler.recent_samples(48),
             fxaa_enabled: self.scene_bridge.fxaa_enabled,
+            ibl_intensity: self.scene_bridge.ibl_intensity,
+            hdr_env_loaded: self.scene_bridge.hdr_env_loaded,
         };
 
         if let Ok(mut guard) = ipc.shared_state.lock() {
@@ -1445,6 +1448,18 @@ impl EngineHost {
                         self.scene_bridge.push_log(format!("RemoveComponent failed: {e}"));
                     }
                 }
+                EditorRequest::SetIblIntensity { intensity } => {
+                    if let Err(e) = self.scene_bridge.set_ibl_intensity(intensity) {
+                        eprintln!("[engine_host] SetIblIntensity error: {e}");
+                        self.scene_bridge.push_log(format!("SetIblIntensity failed: {e}"));
+                    }
+                }
+                EditorRequest::LoadHdrEnv { path } => {
+                    if let Err(e) = self.load_hdr_env_into_runtime(Path::new(&path)) {
+                        eprintln!("[engine_host] LoadHdrEnv error: {e}");
+                        self.scene_bridge.push_log(format!("LoadHdrEnv failed: {e}"));
+                    }
+                }
                 EditorRequest::Ping | EditorRequest::GetState => {}
             }
         }
@@ -1632,9 +1647,10 @@ impl EngineHost {
             let pl_count = self.scene_bridge.collect_point_lights(&self.world).len();
             let dbg_flag = if self.scene_bridge.debug_overlay_enabled { "on" } else { "off" };
             let fxaa_flag = if self.scene_bridge.fxaa_enabled { "on" } else { "off" };
+            let hdr_env_flag = if rt.gpu_pool.hdr_env_loaded() { "on" } else { "off" };
             let prof = self.profiler.stats();
             println!(
-                "[RENDER_STATUS] plugin={render_name} version={} gen={} frame_seq={} size={}x{} tex={} fence={} fence_val={} vram_mb={} vram_creation_count={} render_reloads={} dx12_val_errs={val_errs} fps={:.1} uploaded_meshes={} shadow_map={sm}x{sm} textures={} ktx2_textures={} dynamic_instances={dyn_count} dynamic_glb_instances={dyn_glb_count} point_lights={pl_count} skybox=on debug_overlay={dbg_flag} exposure={:.2} fog={:.3} p95_ms={:.2} hdr_post=on fxaa={fxaa_flag} bloom_mips=3",
+                "[RENDER_STATUS] plugin={render_name} version={} gen={} frame_seq={} size={}x{} tex={} fence={} fence_val={} vram_mb={} vram_creation_count={} render_reloads={} dx12_val_errs={val_errs} fps={:.1} uploaded_meshes={} shadow_map={sm}x{sm} textures={} ktx2_textures={} dynamic_instances={dyn_count} dynamic_glb_instances={dyn_glb_count} point_lights={pl_count} skybox=on debug_overlay={dbg_flag} exposure={:.2} fog={:.3} p95_ms={:.2} hdr_post=on fxaa={fxaa_flag} bloom_mips=3 csm_cascades={} hdr_env={hdr_env_flag} ibl={:.2}",
                 desc.render_version,
                 desc.generation,
                 desc.frame_seq,
@@ -1652,7 +1668,9 @@ impl EngineHost {
                 rt.gpu_pool.ktx2_texture_count(),
                 self.scene_bridge.exposure,
                 self.scene_bridge.fog_density,
-                prof.p95_frame_ms
+                prof.p95_frame_ms,
+                engine_render_sdk::CSM_CASCADES,
+                self.scene_bridge.ibl_intensity
             );
         } else {
             println!("[RENDER_STATUS] disabled");
@@ -1688,6 +1706,32 @@ impl EngineHost {
             albedo.width, albedo.height
         ));
         Ok((albedo.width, albedo.height))
+    }
+
+    fn load_hdr_env_into_runtime(&mut self, path: &Path) -> Result<(u32, u32), String> {
+        let Some(ref mut rt) = self.render_runtime else {
+            return Err("render runtime is disabled".to_string());
+        };
+        if !path.exists() {
+            hdr_loader::write_procedural_studio_hdr(path, 256, 128)?;
+        }
+        let decoded = hdr_loader::load_hdr_file(path)?;
+        rt.gpu_pool.replace_env_hdr_texture(
+            &rt.gpu.device,
+            &rt.gpu.queue,
+            decoded.width,
+            decoded.height,
+            &decoded.rgba16f_bytes,
+        );
+        self.scene_bridge.hdr_env_loaded = true;
+        self.scene_bridge.dirty = true;
+        self.scene_bridge.push_log(format!(
+            "Loaded HDR env '{}' ({}x{})",
+            path.display(),
+            decoded.width,
+            decoded.height
+        ));
+        Ok((decoded.width, decoded.height))
     }
 
     fn shutdown(&mut self) {
@@ -2255,6 +2299,27 @@ fn run_script_mode(host: &mut EngineHost) {
                     }
                 } else {
                     println!("[ERR] remove_component expects: remove_component <entity_name> <kind>");
+                }
+            }
+            "load_hdr_env" => {
+                let path = arg.trim();
+                if path.is_empty() {
+                    println!("[ERR] load_hdr_env expects: load_hdr_env <path.hdr>");
+                } else {
+                    match host.load_hdr_env_into_runtime(Path::new(path)) {
+                        Ok((w, h)) => println!("[OK] load_hdr_env path={path} size={w}x{h}"),
+                        Err(e) => println!("[ERR] load_hdr_env: {e}"),
+                    }
+                }
+            }
+            "set_ibl" => {
+                if let Ok(val) = arg.trim().parse::<f32>() {
+                    match host.scene_bridge.set_ibl_intensity(val) {
+                        Ok(()) => println!("[OK] set_ibl intensity={:.2}", host.scene_bridge.ibl_intensity),
+                        Err(e) => println!("[ERR] set_ibl: {e}"),
+                    }
+                } else {
+                    println!("[ERR] set_ibl expects: set_ibl <intensity>");
                 }
             }
             "panic_test" => {

@@ -624,6 +624,8 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
     let vignette = t.vignette_strength;
     let fog = t.fog_density;
     let fxaa_on = t.fxaa_enabled;
+    let ibl = if t.ibl_intensity > 0.0 || t.hdr_env_loaded { t.ibl_intensity } else { 1.0 };
+    let hdr_env_on = t.hdr_env_loaded;
 
     let make_row = |id_prefix: &'static str,
                     label: &'static str,
@@ -748,7 +750,7 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                                 .font_family(theme::MONO_FONT)
                                 .text_size(px(9.0))
                                 .text_color(rgb(theme::ACCENT_STEEL))
-                                .child("HDR"),
+                                .child(if hdr_env_on { "HDR+IBL" } else { "HDR" }),
                         )
                         .child(
                             div()
@@ -850,6 +852,18 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                         fog_density: (fog + 0.005).clamp(0.0, 0.5),
                     },
                     3,
+                ))
+                .child(make_row(
+                    "ibl",
+                    "ibl_intensity",
+                    ibl,
+                    EditorRequest::SetIblIntensity {
+                        intensity: (ibl - 0.15).clamp(0.0, 4.0),
+                    },
+                    EditorRequest::SetIblIntensity {
+                        intensity: (ibl + 0.15).clamp(0.0, 4.0),
+                    },
+                    2,
                 ))
                 .child({
                     let tx_fxaa = tx.clone();

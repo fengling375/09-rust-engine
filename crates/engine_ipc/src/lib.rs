@@ -68,10 +68,18 @@ pub struct EngineTelemetry {
     pub frame_time_history_ms: Vec<f32>,
     #[serde(default = "default_true")]
     pub fxaa_enabled: bool,
+    #[serde(default = "default_ibl_intensity")]
+    pub ibl_intensity: f32,
+    #[serde(default)]
+    pub hdr_env_loaded: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_ibl_intensity() -> f32 {
+    1.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -223,6 +231,12 @@ pub enum EditorRequest {
     RemoveComponent {
         entity_bits: u64,
         component_kind: String,
+    },
+    SetIblIntensity {
+        intensity: f32,
+    },
+    LoadHdrEnv {
+        path: String,
     },
 }
 

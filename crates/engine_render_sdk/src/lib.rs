@@ -70,6 +70,7 @@ impl CubeVertex {
 }
 
 pub const SHADOW_MAP_SIZE: u32 = 2048;
+pub const CSM_CASCADES: usize = 3;
 const STUDIO_TEX_SIZE: u32 = 256;
 
 /// Metadata for an uploaded static mesh stored inside Host's persistent `GpuResourcePool`.
@@ -101,13 +102,18 @@ pub struct GpuResourcePool {
     ground_index_count: u32,
     streaming_pool: GpuBufferKey,
     _shadow_map: wgpu::Texture,
-    shadow_map_view: wgpu::TextureView,
+    shadow_map_array_view: wgpu::TextureView,
+    shadow_cascade_views: [wgpu::TextureView; CSM_CASCADES],
     shadow_sampler: wgpu::Sampler,
     _albedo_tex: wgpu::Texture,
     albedo_view: wgpu::TextureView,
     _mr_tex: wgpu::Texture,
     mr_view: wgpu::TextureView,
     material_sampler: wgpu::Sampler,
+    _env_hdr_tex: wgpu::Texture,
+    env_hdr_view: wgpu::TextureView,
+    env_hdr_sampler: wgpu::Sampler,
+    hdr_env_loaded: bool,
     texture_generation: u64,
     ktx2_texture_count: usize,
     total_vram_bytes: u64,
@@ -160,11 +166,11 @@ impl GpuResourcePool {
         });
 
         let shadow_map = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("host_directional_shadow_map"),
+            label: Some("host_csm_shadow_map_array"),
             size: wgpu::Extent3d {
                 width: SHADOW_MAP_SIZE,
                 height: SHADOW_MAP_SIZE,
-                depth_or_array_layers: 1,
+                depth_or_array_layers: CSM_CASCADES as u32,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -174,7 +180,30 @@ impl GpuResourcePool {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let shadow_map_view = shadow_map.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_map_array_view = shadow_map.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("host_csm_shadow_array_view"),
+            format: Some(RENDER_DEPTH_FORMAT),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            aspect: wgpu::TextureAspect::All,
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            base_array_layer: 0,
+            array_layer_count: Some(CSM_CASCADES as u32),
+            ..Default::default()
+        });
+        let shadow_cascade_views = std::array::from_fn(|layer| {
+            shadow_map.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("host_csm_shadow_cascade_view"),
+                format: Some(RENDER_DEPTH_FORMAT),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                aspect: wgpu::TextureAspect::All,
+                base_mip_level: 0,
+                mip_level_count: Some(1),
+                base_array_layer: layer as u32,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        });
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("host_shadow_compare_sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -220,6 +249,35 @@ impl GpuResourcePool {
             ..Default::default()
         });
 
+        // Default 4x2 neutral Rgba16Float fallback environment texture (replaced in-place by `.hdr`).
+        let mut default_hdr_bytes = Vec::with_capacity(4 * 2 * 8);
+        for _ in 0..(4 * 2) {
+            // (0.12, 0.16, 0.22, 1.0) in f16
+            default_hdr_bytes.extend_from_slice(&0x3000_u16.to_le_bytes());
+            default_hdr_bytes.extend_from_slice(&0x3133_u16.to_le_bytes());
+            default_hdr_bytes.extend_from_slice(&0x330A_u16.to_le_bytes());
+            default_hdr_bytes.extend_from_slice(&0x3C00_u16.to_le_bytes());
+        }
+        let env_hdr_tex = upload_rgba16f_texture_2d(
+            device,
+            queue,
+            "host_default_env_hdr_tex",
+            4,
+            2,
+            &default_hdr_bytes,
+        );
+        let env_hdr_view = env_hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let env_hdr_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("host_env_hdr_sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+
         let mesh_bytes = (std::mem::size_of_val(verts.as_slice())
             + std::mem::size_of_val(indices.as_slice())) as u64;
         let grid_bytes = std::mem::size_of_val(grid_verts.as_slice()) as u64;
@@ -251,13 +309,18 @@ impl GpuResourcePool {
             ground_index_count: ground_indices.len() as u32,
             streaming_pool,
             _shadow_map: shadow_map,
-            shadow_map_view,
+            shadow_map_array_view,
+            shadow_cascade_views,
             shadow_sampler,
             _albedo_tex: albedo_tex,
             albedo_view,
             _mr_tex: mr_tex,
             mr_view,
             material_sampler,
+            _env_hdr_tex: env_hdr_tex,
+            env_hdr_view,
+            env_hdr_sampler,
+            hdr_env_loaded: false,
             texture_generation: 0,
             ktx2_texture_count: 0,
             total_vram_bytes: VRAM_STREAMING_POOL_BYTES + mesh_bytes + grid_bytes + gizmo_bytes + ground_bytes,
@@ -313,6 +376,32 @@ impl GpuResourcePool {
         self.mr_view = mr_view;
         self.texture_generation = self.texture_generation.wrapping_add(1);
         self.ktx2_texture_count = 2;
+    }
+
+    /// Replaces the active equirectangular HDR environment texture (`Rgba16Float`) in-place
+    /// WITHOUT incrementing `creation_count`.
+    #[inline(never)]
+    pub fn replace_env_hdr_texture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        rgba16f_bytes: &[u8],
+    ) {
+        let env_hdr_tex = upload_rgba16f_texture_2d(
+            device,
+            queue,
+            "host_env_hdr_tex",
+            width,
+            height,
+            rgba16f_bytes,
+        );
+        let env_hdr_view = env_hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        self._env_hdr_tex = env_hdr_tex;
+        self.env_hdr_view = env_hdr_view;
+        self.hdr_env_loaded = true;
+        self.texture_generation = self.texture_generation.wrapping_add(1);
     }
 
     /// Uploads a static mesh into the existing Host `SlotMap` pool WITHOUT incrementing `creation_count`.
@@ -420,7 +509,17 @@ impl GpuResourcePool {
 
     #[inline(never)]
     pub fn shadow_map_view(&self) -> &wgpu::TextureView {
-        &self.shadow_map_view
+        &self.shadow_map_array_view
+    }
+
+    #[inline(never)]
+    pub fn shadow_map_array_view(&self) -> &wgpu::TextureView {
+        &self.shadow_map_array_view
+    }
+
+    #[inline(never)]
+    pub fn shadow_cascade_view(&self, cascade_index: usize) -> &wgpu::TextureView {
+        &self.shadow_cascade_views[cascade_index.min(CSM_CASCADES - 1)]
     }
 
     #[inline(never)]
@@ -449,8 +548,23 @@ impl GpuResourcePool {
     }
 
     #[inline(never)]
+    pub fn env_hdr_view(&self) -> &wgpu::TextureView {
+        &self.env_hdr_view
+    }
+
+    #[inline(never)]
+    pub fn env_hdr_sampler(&self) -> &wgpu::Sampler {
+        &self.env_hdr_sampler
+    }
+
+    #[inline(never)]
+    pub fn hdr_env_loaded(&self) -> bool {
+        self.hdr_env_loaded
+    }
+
+    #[inline(never)]
     pub fn texture_count(&self) -> usize {
-        2
+        if self.hdr_env_loaded { 3 } else { 2 }
     }
 
     #[inline(never)]
@@ -523,6 +637,8 @@ pub struct SceneRenderParams {
     pub fog_density: f32,
     pub fog_color: [f32; 3],
     pub fxaa_enabled: bool,
+    pub ibl_intensity: f32,
+    pub env_hdr_active: bool,
 }
 
 impl Default for SceneRenderParams {
@@ -564,6 +680,8 @@ impl Default for SceneRenderParams {
             fog_density: 0.012,
             fog_color: [0.14, 0.18, 0.24],
             fxaa_enabled: true,
+            ibl_intensity: 1.0,
+            env_hdr_active: false,
         }
     }
 }
@@ -863,6 +981,51 @@ fn upload_rgba8_texture_2d(
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(4 * width),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    tex
+}
+
+fn upload_rgba16f_texture_2d(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    width: u32,
+    height: u32,
+    data: &[u8],
+) -> wgpu::Texture {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(8 * width),
             rows_per_image: Some(height),
         },
         wgpu::Extent3d {

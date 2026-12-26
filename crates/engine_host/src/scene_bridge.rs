@@ -32,6 +32,8 @@ pub struct SceneBridge {
     pub vignette_strength: f32,
     pub fog_density: f32,
     pub fxaa_enabled: bool,
+    pub ibl_intensity: f32,
+    pub hdr_env_loaded: bool,
     logs: VecDeque<String>,
     cached_snapshot: SceneHierarchySnapshot,
     pub dirty: bool,
@@ -53,6 +55,8 @@ impl SceneBridge {
             vignette_strength: 0.15,
             fog_density: 0.012,
             fxaa_enabled: true,
+            ibl_intensity: 1.0,
+            hdr_env_loaded: false,
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
             cached_snapshot: SceneHierarchySnapshot::default(),
             dirty: true,
@@ -90,6 +94,16 @@ impl SceneBridge {
         self.fxaa_enabled = enabled;
         self.push_log(format!("FXAA {}", if enabled { "ON" } else { "OFF" }));
         self.dirty = true;
+    }
+
+    pub fn set_ibl_intensity(&mut self, intensity: f32) -> Result<(), String> {
+        if !intensity.is_finite() {
+            return Err("non-finite ibl_intensity rejected".to_string());
+        }
+        self.ibl_intensity = intensity.clamp(0.0, 4.0);
+        self.push_log(format!("IBL intensity={:.2}", self.ibl_intensity));
+        self.dirty = true;
+        Ok(())
     }
 
     pub fn add_component_by_kind(
@@ -570,6 +584,8 @@ impl SceneBridge {
         params.vignette_strength = self.vignette_strength;
         params.fog_density = self.fog_density;
         params.fxaa_enabled = self.fxaa_enabled;
+        params.ibl_intensity = self.ibl_intensity;
+        params.env_hdr_active = self.hdr_env_loaded;
         params.turntable_offset_rad = turntable_angle;
         params
     }

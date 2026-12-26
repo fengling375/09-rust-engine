@@ -341,7 +341,7 @@ pub fn render_bottom_area(
                         .font_family(theme::MONO_FONT)
                         .text_size(px(11.0))
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child("[assets] no .glb / .ktx2 / .ron files found in assets/ or scenes/"),
+                        .child("[assets] no .glb / .ktx2 / .hdr / .ron files found in assets/ or scenes/"),
                 );
             } else {
                 for (idx, asset) in assets.into_iter().enumerate() {
@@ -360,6 +360,7 @@ pub fn render_bottom_area(
                             albedo_path: rel.clone(),
                             mr_path: rel.clone(),
                         },
+                        AssetKind::HdrEnv => EditorRequest::LoadHdrEnv { path: rel.clone() },
                     };
                     list = list.child(
                         div()
