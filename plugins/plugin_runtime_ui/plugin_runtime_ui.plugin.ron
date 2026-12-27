@@ -1,0 +1,19 @@
+// UE-Style Plugin Descriptor for 09-rust-engine (Phase 10 Sprint C — Final P0)
+(
+    schema_version: 1,
+    id: "plugin_runtime_ui",
+    display_name: "Runtime In-Game HUD & Canvas UI",
+    version: "0.7.0",
+    category: Runtime,
+    loading_phase: PostDefault,
+    enabled_by_default: false,
+    can_contain_content: true,
+    hot_reloadable: true,
+    abi_version: 1,
+    dylib_stem: Some("plugin_runtime_ui"),
+    dependencies: [
+        (id: "plugin_input", optional: true),
+    ],
+    author: "09-rust-engine",
+    description: "Lightweight in-game Runtime HUD plugin: responsive anchor layout, health/progress bars, crosshair reticle, localized labels & gamepad/keyboard focus navigation.",
+)

@@ -17,6 +17,10 @@ pub fn input_vtable() -> PluginVTable {
     plugin_input::static_vtable()
 }
 
+pub fn runtime_ui_vtable() -> PluginVTable {
+    plugin_runtime_ui::static_vtable()
+}
+
 pub fn mock_audio_vtable() -> PluginVTable {
     plugin_mock_audio::static_vtable()
 }

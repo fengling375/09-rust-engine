@@ -1,0 +1,15 @@
+[package]
+name = "plugin_runtime_ui"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+static-link = []
+
+[dependencies]
+engine_sdk = { path = "../engine_sdk" }

@@ -543,6 +543,7 @@ dependencies = [
  "plugin_mock_audio",
  "plugin_physics",
  "plugin_render",
+ "plugin_runtime_ui",
  "plugin_spatial_audio",
  "pollster",
  "serde",
@@ -1447,6 +1448,13 @@ version = "0.7.0"
 dependencies = [
  "bytemuck",
  "engine_render_sdk",
+ "engine_sdk",
+]
+
+[[package]]
+name = "plugin_runtime_ui"
+version = "0.7.0"
+dependencies = [
  "engine_sdk",
 ]
 

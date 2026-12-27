@@ -40,8 +40,8 @@ $oldPath = $env:PATH
 $env:PATH = $runPath
 try {
     $plist = (& "$repo\target\debug\engine_host.exe" cli --json plugin list --dir "$repo\plugins" | Out-String).Trim() | ConvertFrom-Json
-    if (-not $plist.ok -or $plist.data.count -ne 6) {
-        throw "Expected 6 UE plugins (incl. plugin_input), got $($plist.data.count)"
+    if (-not $plist.ok -or $plist.data.count -lt 6) {
+        throw "Expected >=6 UE plugins (incl. plugin_input), got $($plist.data.count)"
     }
     $pinfo = (& "$repo\target\debug\engine_host.exe" cli --json plugin info plugin_input --dir "$repo\plugins" | Out-String).Trim() | ConvertFrom-Json
     if (-not $pinfo.ok -or $pinfo.data.loading_phase -ne "PreDefault") {

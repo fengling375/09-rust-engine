@@ -372,6 +372,72 @@ pub struct EnhancedInputState {
     pub ticks_processed: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudAnchor {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    Center,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HudWidgetKind {
+    Panel,
+    ProgressBar { ratio: f32, fill_rgba: [f32; 4] },
+    Crosshair { gap_px: f32, arm_px: f32 },
+    Label { text: String },
+    Button { label: String, focused: bool },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HudNode {
+    pub id: String,
+    pub anchor: HudAnchor,
+    pub offset_px: [f32; 2],
+    pub size_px: [f32; 2],
+    pub bg_rgba: [f32; 4],
+    pub z_order: i32,
+    pub visible: bool,
+    pub kind: HudWidgetKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HudDrawQuad {
+    pub node_id: String,
+    pub rect_px: [f32; 4],
+    pub rgba: [f32; 4],
+    pub z_order: i32,
+    pub text: Option<String>,
+}
+
+#[derive(Resource, Debug)]
+pub struct RuntimeHudState {
+    pub viewport_size: [u32; 2],
+    pub nodes: Vec<HudNode>,
+    pub draw_quads: Vec<HudDrawQuad>,
+    pub focused_button_index: usize,
+    pub focus_nav_delta: i32,
+    pub focused_button_id: String,
+    pub layout_passes: u64,
+}
+
+impl Default for RuntimeHudState {
+    fn default() -> Self {
+        Self {
+            viewport_size: [1280, 720],
+            nodes: Vec::new(),
+            draw_quads: Vec::new(),
+            focused_button_index: 0,
+            focus_nav_delta: 0,
+            focused_button_id: String::new(),
+            layout_passes: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PhysicsRaycastRequest {
     pub id: u64,
