@@ -75,6 +75,7 @@ flowchart LR
 - **文档与自动化验收**：
   - `docs/DESIGN.md` & `docs/design/`：工作站设计规范与真机截图
   - `docs/ai-context/` & `docs/research/`：已归档架构决策（ADR-001 ~ ADR-006）与早期热重载实测笔记
+  - `docs/review/`：**人工审核中心** — 把待验收截图与设计稿并排展示，直接勾选通过/需修改并写意见；结果保存在本地 `review-results.json`，不提交 Git（用法见 [`docs/review/README.md`](docs/review/README.md)）
   - `scripts/verify_*.ps1`：覆盖 PoC-A、PoC-B 及 Phase 3B ~ Phase 7D 的端到端自动化验收脚本
 
 ---
@@ -120,5 +121,5 @@ pwsh -NoProfile -File .\scripts\verify_phase3c_static.ps1
 - [x] **Phase 4A–4F**：多实体动态实例化、视口射线拾取、8 盏动态点光源、资产浏览器、天空盒 IBL、父子层级、PIE 快照回滚、`.prefab.ron` 预制体、120 帧 Profiler
 - [x] **Phase 5A–5C**：10-Pass 离屏 `Rgba16Float` HDR 后处理管线（3 级 Bloom 金字塔 + FXAA 3.11）、3 级联 CSM 方向光阴影、Radiance `.hdr` 环境贴图与 IBL
 - [x] **Phase 6A–6C**：glTF 2.0 骨骼蒙皮与 GPU LBS 动画状态机、Rapier3D 多碰撞体/层级掩码/传感器/射线检测、纯 Rust Win32 GUI 自解压安装包（`v0.6.0`）
-- [ ] **Phase 7（`v0.7.0` 进行中）**：Project Hub 启动项目流（`Empty 3D` 默认 0 演示方块 + 光照天空与网格）、UE5 风格 Level Editor 布局、X/Y/Z 三轴 Gizmo 投影对齐（代码/单测/Release 构建与受保护的 GUI 重拍已完成；待人工/多模态视觉签收后手动打包）
+- [ ] **Phase 7（`v0.7.0` 进行中）**：Project Hub 启动项目流（`Empty 3D` 默认 0 演示方块 + 光照天空与网格）、UE5 风格 Level Editor 布局、X/Y/Z 三轴 Gizmo 投影对齐（代码/单测/Release 构建、受保护的 GUI 重拍与本地提交已完成；请在[审核中心](docs/review/index.html)对照 Stitch 图逐张勾选并给整批结论，签收后再手动打包）
 - [ ] **Phase 8A（下一站）**：资产目录文件监听与自动热重载（`.glb` / `.ktx2` / `.hdr` / `.wgsl`）

@@ -26,6 +26,9 @@ docs/PROGRESS.md
 docs/progress-board/
 AGENTS.md
 
+# Review decisions persisted by the local review hub (kept local, never committed)
+docs/review/review-results.json
+
 # Local Windows installer artifacts & transient runtime caches
 /dist/
 /packaging/installer/target/
