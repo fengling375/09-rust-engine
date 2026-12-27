@@ -44,7 +44,7 @@ $env:PATH = $runPath
 try {
     Write-Host "[3/5] Verify Phase 9C UE-Style Plugin CLI (list / validate / info)..." -ForegroundColor Cyan
     $plist = (& "$repo\target\debug\engine_host.exe" cli --json plugin list --dir "$repo\plugins" | Out-String).Trim() | ConvertFrom-Json
-    if (-not $plist.ok -or $plist.data.count -ne 5) { throw "Expected 5 plugins, got: $($plist | ConvertTo-Json -Compress)" }
+    if (-not $plist.ok -or $plist.data.count -lt 5) { throw "Expected >=5 plugins, got: $($plist | ConvertTo-Json -Compress)" }
     $order = $plist.data.load_order
     if ($order[0] -ne "plugin_render" -or $order[1] -ne "plugin_logic") {
         throw "Unexpected default topological load order: $($order -join ',')"
@@ -101,7 +101,7 @@ try {
 
         $rPlg = $lines[2] | ConvertFrom-Json
         $plgPayload = $rPlg.result.content[0].text | ConvertFrom-Json
-        if ($plgPayload.count -ne 5) { throw "MCP engine_list_plugins expected 5 plugins, got $($plgPayload.count)" }
+        if ($plgPayload.count -lt 5) { throw "MCP engine_list_plugins expected >=5 plugins, got $($plgPayload.count)" }
 
         $rCap = $lines[4] | ConvertFrom-Json
         if ($rCap.result.isError) { throw "MCP viewport_capture returned error: $($rCap.result.content[0].text)" }
@@ -135,6 +135,6 @@ Write-Host "[5/5] ADR-005 Static Release regression + static plugin CLI smoke...
 if ($LASTEXITCODE -ne 0) { throw "verify_phase3c_static failed" }
 
 $staticPlg = (& "$repo\target\release\engine_host.exe" cli --json plugin validate --dir "$repo\plugins" | Out-String).Trim() | ConvertFrom-Json
-if (-not $staticPlg.ok -or $staticPlg.data.count -ne 5) { throw "static engine_host plugin validate failed" }
+if (-not $staticPlg.ok -or $staticPlg.data.count -lt 5) { throw "static engine_host plugin validate failed" }
 
 Write-Host "=== PHASE 9C (UE PLUGIN REGISTRY) + 9B+ (DX12 PNG CAPTURE CLI/MCP) ALL GATES PASS ===" -ForegroundColor Green

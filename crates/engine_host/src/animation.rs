@@ -322,6 +322,175 @@ fn compute_joint_world(
     world
 }
 
+/// Phase 10 Sprint C: 1D Blend Space mapping a scalar parameter (e.g. locomotion speed)
+/// to two adjacent animation clips + interpolation weight.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default)]
+pub struct BlendSpace1D {
+    samples: Vec<(f32, String)>,
+}
+
+#[allow(dead_code)]
+impl BlendSpace1D {
+    pub fn add_sample(&mut self, position: f32, clip_name: impl Into<String>) {
+        if !position.is_finite() {
+            return;
+        }
+        self.samples.push((position, clip_name.into()));
+        self.samples
+            .sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    }
+
+    pub fn sample(&self, x: f32) -> Option<(&str, &str, f32)> {
+        if self.samples.is_empty() || !x.is_finite() {
+            return None;
+        }
+        if self.samples.len() == 1 || x <= self.samples[0].0 {
+            let first = self.samples[0].1.as_str();
+            return Some((first, first, 0.0));
+        }
+        let last = self.samples.last()?;
+        if x >= last.0 {
+            return Some((last.1.as_str(), last.1.as_str(), 0.0));
+        }
+        for w in self.samples.windows(2) {
+            let (p0, ref c0) = w[0];
+            let (p1, ref c1) = w[1];
+            if x >= p0 && x <= p1 {
+                let span = (p1 - p0).max(1e-6);
+                let t = ((x - p0) / span).clamp(0.0, 1.0);
+                return Some((c0.as_str(), c1.as_str(), t));
+            }
+        }
+        None
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub enum AnimCondition {
+    FloatGreater(String, f32),
+    FloatLess(String, f32),
+    BoolEquals(String, bool),
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct AnimTransition {
+    pub from: String,
+    pub to: String,
+    pub blend_secs: f32,
+    pub condition: AnimCondition,
+}
+
+/// Phase 10 Sprint C: Lightweight data-driven Animation State Machine (zero Lua).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default)]
+pub struct AnimStateMachine {
+    current_state: String,
+    states: std::collections::HashMap<String, String>,
+    transitions: Vec<AnimTransition>,
+    floats: std::collections::HashMap<String, f32>,
+    bools: std::collections::HashMap<String, bool>,
+}
+
+#[allow(dead_code)]
+impl AnimStateMachine {
+    pub fn add_state(&mut self, state_name: impl Into<String>, clip_name: impl Into<String>) {
+        let name = state_name.into();
+        if self.current_state.is_empty() {
+            self.current_state = name.clone();
+        }
+        self.states.insert(name, clip_name.into());
+    }
+
+    pub fn add_transition(&mut self, tr: AnimTransition) {
+        self.transitions.push(tr);
+    }
+
+    pub fn set_float(&mut self, name: impl Into<String>, value: f32) {
+        if value.is_finite() {
+            self.floats.insert(name.into(), value);
+        }
+    }
+
+    pub fn set_bool(&mut self, name: impl Into<String>, value: bool) {
+        self.bools.insert(name.into(), value);
+    }
+
+    pub fn current_state(&self) -> &str {
+        &self.current_state
+    }
+
+    pub fn evaluate(&mut self) -> Option<(&str, f32)> {
+        for tr in &self.transitions {
+            if tr.from != self.current_state {
+                continue;
+            }
+            let matched = match &tr.condition {
+                AnimCondition::FloatGreater(k, th) => {
+                    self.floats.get(k).copied().unwrap_or(0.0) > *th
+                }
+                AnimCondition::FloatLess(k, th) => {
+                    self.floats.get(k).copied().unwrap_or(0.0) < *th
+                }
+                AnimCondition::BoolEquals(k, expected) => {
+                    self.bools.get(k).copied().unwrap_or(false) == *expected
+                }
+            };
+            if matched && self.states.contains_key(&tr.to) {
+                self.current_state = tr.to.clone();
+                let clip = self.states.get(&self.current_state).map(String::as_str)?;
+                return Some((clip, tr.blend_secs.max(0.0)));
+            }
+        }
+        None
+    }
+}
+
+/// Phase 10 Sprint C: Analytical Two-Bone Inverse Kinematics solver (foot/hand placement).
+///
+/// Returns solved `(new_mid, new_tip)` preserving exact bone lengths `|mid-root|` and `|tip-mid|`
+/// while orienting the bend plane toward `pole`.
+#[allow(dead_code)]
+pub fn solve_two_bone_ik(
+    root: Vec3,
+    mid: Vec3,
+    tip: Vec3,
+    target: Vec3,
+    pole: Vec3,
+) -> (Vec3, Vec3) {
+    let l1 = (mid - root).length().max(1e-5);
+    let l2 = (tip - mid).length().max(1e-5);
+    let to_target = target - root;
+    let raw_dist = to_target.length();
+    let dir = if raw_dist > 1e-5 {
+        to_target / raw_dist
+    } else {
+        Vec3::Y
+    };
+
+    let min_reach = (l1 - l2).abs() + 1e-4;
+    let max_reach = (l1 + l2) - 1e-4;
+    let clamped_d = raw_dist.clamp(min_reach, max_reach);
+
+    // Law of cosines for angle at root between target axis and upper bone.
+    let cos_a = ((l1 * l1 + clamped_d * clamped_d - l2 * l2) / (2.0 * l1 * clamped_d)).clamp(-1.0, 1.0);
+    let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
+
+    let pole_vec = pole - root;
+    let mut bend = pole_vec - dir * pole_vec.dot(dir);
+    if bend.length_squared() < 1e-6 {
+        let fallback = if dir.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        bend = dir.cross(fallback);
+    }
+    bend = bend.normalize();
+
+    let new_mid = root + dir * (l1 * cos_a) + bend * (l1 * sin_a);
+    let new_tip = root + dir * clamped_d;
+    (new_mid, new_tip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,5 +588,57 @@ mod tests {
             "expected full 90 deg rotation (-1, 1, 0), got {:?}",
             deformed_full
         );
+    }
+
+    #[test]
+    fn state_machine_transitions_and_blend_space_interpolate() {
+        let mut sm = AnimStateMachine::default();
+        sm.add_state("Idle", "IdleSway");
+        sm.add_state("Run", "RunCycle");
+        sm.add_state("Jump", "JumpUp");
+        sm.add_transition(AnimTransition {
+            from: "Idle".into(),
+            to: "Run".into(),
+            blend_secs: 0.2,
+            condition: AnimCondition::FloatGreater("speed".into(), 0.5),
+        });
+        sm.add_transition(AnimTransition {
+            from: "Run".into(),
+            to: "Jump".into(),
+            blend_secs: 0.1,
+            condition: AnimCondition::BoolEquals("grounded".into(), false),
+        });
+        assert_eq!(sm.current_state(), "Idle");
+        sm.set_float("speed", 0.2);
+        assert!(sm.evaluate().is_none());
+        sm.set_float("speed", 2.5);
+        assert_eq!(sm.evaluate(), Some(("RunCycle", 0.2)));
+        sm.set_bool("grounded", false);
+        assert_eq!(sm.evaluate(), Some(("JumpUp", 0.1)));
+
+        let mut bs = BlendSpace1D::default();
+        bs.add_sample(0.0, "Idle");
+        bs.add_sample(2.0, "Walk");
+        bs.add_sample(6.0, "Sprint");
+        let (a, b, w) = bs.sample(4.0).unwrap();
+        assert_eq!((a, b), ("Walk", "Sprint"));
+        assert!((w - 0.5).abs() < 1e-5);
+        let (c0, _, w0) = bs.sample(-1.0).unwrap();
+        assert_eq!(c0, "Idle");
+        assert_eq!(w0, 0.0);
+    }
+
+    #[test]
+    fn two_bone_ik_reaches_target_and_preserves_bone_lengths() {
+        let root = Vec3::new(0.0, 2.0, 0.0);
+        let mid = Vec3::new(0.0, 1.0, 0.0);
+        let tip = Vec3::new(0.0, 0.0, 0.0);
+        let target = Vec3::new(0.8, 0.8, 0.2);
+        let pole = Vec3::new(0.0, 1.0, 2.0);
+        let (new_mid, new_tip) = solve_two_bone_ik(root, mid, tip, target, pole);
+        assert!(((new_mid - root).length() - 1.0).abs() < 1e-4, "upper bone length");
+        assert!(((new_tip - new_mid).length() - 1.0).abs() < 1e-4, "lower bone length");
+        assert!((new_tip - target).length() < 1e-3, "tip reaches target");
+        assert!(new_mid.z > root.z, "knee bends toward +Z pole");
     }
 }

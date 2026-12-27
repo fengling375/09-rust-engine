@@ -110,6 +110,7 @@ struct EngineHost {
     logic_plugin: Option<LoadedPlugin>,
     pending_logic_snapshot: Option<WorldDynamicSnapshot>,
     physics_plugin: Option<LoadedPlugin>,
+    input_plugin: Option<LoadedPlugin>,
     audio_plugin: Option<LoadedPlugin>,
     spatial_audio_plugin: Option<LoadedPlugin>,
     render_runtime: Option<RenderRuntime>,
@@ -192,6 +193,7 @@ impl EngineHost {
         world.insert_resource(PhysicsMetrics::default());
         world.insert_resource(PhysicsRaycastQueue::default());
         world.insert_resource(PhysicsCollisionQueue::default());
+        world.insert_resource(EnhancedInputState::default());
         world.insert_resource(SpatialAudioTelemetry::default());
         world.insert_resource(SpatialAudioBuffer::default());
         world.insert_resource(PanicTrigger::default());
@@ -279,6 +281,7 @@ impl EngineHost {
             logic_plugin: None,
             pending_logic_snapshot: None,
             physics_plugin: None,
+            input_plugin: None,
             audio_plugin: None,
             spatial_audio_plugin: None,
             render_runtime: None,
@@ -362,6 +365,7 @@ impl EngineHost {
             let vt = match label {
                 "plugin_logic" => static_plugins::logic_vtable(),
                 "plugin_physics" => static_plugins::physics_vtable(),
+                "plugin_input" => static_plugins::input_vtable(),
                 "plugin_mock_audio" => static_plugins::mock_audio_vtable(),
                 "plugin_spatial_audio" => static_plugins::spatial_audio_vtable(),
                 other => return Err(format!("unknown static plugin: {other}")),
@@ -793,6 +797,11 @@ impl EngineHost {
 
     fn rebuild_schedule(&mut self) {
         self.schedule = Schedule::default();
+        if let Some(ref p) = self.input_plugin {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (p.vtable.register_systems)(&mut self.schedule);
+            }));
+        }
         if let Some(ref p) = self.logic_plugin {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (p.vtable.register_systems)(&mut self.schedule);
@@ -812,6 +821,30 @@ impl EngineHost {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (p.vtable.register_systems)(&mut self.schedule);
             }));
+        }
+    }
+
+    fn toggle_input(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.input_plugin.take() {
+            self.schedule = Schedule::default();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+            self.rebuild_schedule();
+            println!("[engine_host] Input plugin detached");
+            self.scene_bridge.push_log("Input plugin detached");
+            Ok(false)
+        } else {
+            let path = self.default_plugin_path("plugin_input");
+            let loaded = self.load_plugin_from_path(&path, "plugin_input", None)?;
+            self.input_plugin = Some(loaded);
+            self.rebuild_schedule();
+            println!("[engine_host] Input plugin attached at runtime");
+            self.scene_bridge.push_log("Input plugin attached");
+            Ok(true)
         }
     }
 
@@ -878,6 +911,14 @@ impl EngineHost {
     }
 
     fn toggle_physics(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.input_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.physics_plugin.take() {
             self.schedule = Schedule::default();
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -903,6 +944,14 @@ impl EngineHost {
 
     fn reload_physics(&mut self) -> Result<Duration, String> {
         let t0 = Instant::now();
+        if let Some(old) = self.input_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.physics_plugin.take() {
             self.schedule = Schedule::default();
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -2042,6 +2091,14 @@ impl EngineHost {
             }
         }
 
+        if let Some(old) = self.input_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.physics_plugin.take() {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (old.vtable.on_unload)(&mut self.world);
@@ -2175,6 +2232,52 @@ fn run_script_mode(host: &mut EngineHost) {
                 Ok(enabled) => println!("[OK] toggle_physics enabled={enabled}"),
                 Err(e) => println!("[ERR] toggle_physics: {e}"),
             },
+            "toggle_input" => match host.toggle_input() {
+                Ok(enabled) => println!("[OK] toggle_input enabled={enabled}"),
+                Err(e) => println!("[ERR] toggle_input: {e}"),
+            },
+            "input_key" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if parts.len() == 2
+                    && let Ok(val) = parts[1].parse::<f32>()
+                {
+                    host.world
+                        .resource_mut::<EnhancedInputState>()
+                        .raw_axes
+                        .insert(parts[0].to_string(), val);
+                    println!("[OK] input_key key={} val={val}", parts[0]);
+                } else {
+                    println!("[ERR] input_key expects: input_key <key> <float>");
+                }
+            }
+            "input_ctx" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if parts.len() == 2 && matches!(parts[0], "push" | "pop") {
+                    host.world
+                        .resource_mut::<EnhancedInputState>()
+                        .pending_context_cmds
+                        .push(format!("{}:{}", parts[0], parts[1]));
+                    println!("[OK] input_ctx {} {}", parts[0], parts[1]);
+                } else {
+                    println!("[ERR] input_ctx expects: input_ctx <push|pop> <name>");
+                }
+            }
+            "input_status" => {
+                let st = host.world.resource::<EnhancedInputState>();
+                let mut pairs: Vec<String> = st
+                    .actions
+                    .iter()
+                    .filter(|(_, v)| v.pressed || v.just_released)
+                    .map(|(k, v)| format!("{k}={:.2}(p={},jp={},jr={})", v.axis_value, v.pressed, v.just_pressed, v.just_released))
+                    .collect();
+                pairs.sort();
+                println!(
+                    "[INPUT_STATUS] ctx={} ticks={} active=[{}]",
+                    st.active_context,
+                    st.ticks_processed,
+                    pairs.join(",")
+                );
+            }
             "toggle_spatial_audio" => match host.toggle_spatial_audio() {
                 Ok(enabled) => println!("[OK] toggle_spatial_audio enabled={enabled}"),
                 Err(e) => println!("[ERR] toggle_spatial_audio: {e}"),

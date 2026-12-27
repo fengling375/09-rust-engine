@@ -354,6 +354,24 @@ impl PhysicsCollisionQueue {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct InputActionValue {
+    pub axis_value: f32,
+    pub pressed: bool,
+    pub just_pressed: bool,
+    pub just_released: bool,
+    pub hold_secs: f32,
+}
+
+#[derive(Resource, Default, Debug)]
+pub struct EnhancedInputState {
+    pub raw_axes: std::collections::HashMap<String, f32>,
+    pub pending_context_cmds: Vec<String>,
+    pub actions: std::collections::HashMap<String, InputActionValue>,
+    pub active_context: String,
+    pub ticks_processed: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct PhysicsRaycastRequest {
     pub id: u64,

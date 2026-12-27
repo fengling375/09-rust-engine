@@ -7,6 +7,7 @@ members = [
     "crates/engine_host",
     "crates/plugin_logic",
     "crates/plugin_physics",
+    "crates/plugin_input",
     "crates/plugin_mock_audio",
     "crates/plugin_spatial_audio",
     "crates/plugin_render",

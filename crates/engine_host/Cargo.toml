@@ -9,11 +9,13 @@ default = []
 static-plugins = [
     "dep:plugin_logic",
     "dep:plugin_physics",
+    "dep:plugin_input",
     "dep:plugin_render",
     "dep:plugin_mock_audio",
     "dep:plugin_spatial_audio",
     "plugin_logic/static-link",
     "plugin_physics/static-link",
+    "plugin_input/static-link",
     "plugin_render/static-link",
     "plugin_mock_audio/static-link",
     "plugin_spatial_audio/static-link",
@@ -25,6 +27,7 @@ engine_sdk = { path = "../engine_sdk" }
 engine_render_sdk = { path = "../engine_render_sdk" }
 plugin_logic = { path = "../plugin_logic", optional = true, default-features = false }
 plugin_physics = { path = "../plugin_physics", optional = true, default-features = false }
+plugin_input = { path = "../plugin_input", optional = true, default-features = false }
 plugin_render = { path = "../plugin_render", optional = true, default-features = false }
 plugin_mock_audio = { path = "../plugin_mock_audio", optional = true, default-features = false }
 plugin_spatial_audio = { path = "../plugin_spatial_audio", optional = true, default-features = false }

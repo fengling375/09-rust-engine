@@ -1,0 +1,17 @@
+// UE-Style Plugin Descriptor for 09-rust-engine (Phase 10 Sprint C)
+(
+    schema_version: 1,
+    id: "plugin_input",
+    display_name: "Enhanced Input Context System",
+    version: "0.7.0",
+    category: Runtime,
+    loading_phase: PreDefault,
+    enabled_by_default: false,
+    can_contain_content: false,
+    hot_reloadable: true,
+    abi_version: 1,
+    dylib_stem: Some("plugin_input"),
+    dependencies: [],
+    author: "09-rust-engine",
+    description: "UE-style Enhanced Input plugin: keyboard/gamepad action-axis mapping, deadzone remapping, priority context stack (UI > Combat > Exploration) & edge detection.",
+)
