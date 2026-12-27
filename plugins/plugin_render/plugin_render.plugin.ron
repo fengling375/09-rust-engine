@@ -1,0 +1,17 @@
+// UE-Style Plugin Descriptor for 09-rust-engine (Phase 9C)
+(
+    schema_version: 1,
+    id: "plugin_render",
+    display_name: "DX12 HDR PBR Renderer",
+    version: "0.7.0",
+    category: Runtime,
+    loading_phase: PreDefault,
+    enabled_by_default: true,
+    can_contain_content: true,
+    hot_reloadable: true,
+    abi_version: 1,
+    dylib_stem: Some("plugin_render"),
+    dependencies: [],
+    author: "09-rust-engine",
+    description: "10-Pass offscreen HDR Cook-Torrance GGX PBR, 3-cascade CSM, 3-mip Bloom, FXAA 3.11, IBL skybox & 3D solid gizmo.",
+)

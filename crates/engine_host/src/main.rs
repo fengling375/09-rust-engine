@@ -9,6 +9,8 @@ mod ktx2_loader;
 mod mcp_bridge;
 mod mcp_core;
 mod picking;
+mod plugin_registry;
+mod png_capture;
 mod profiler;
 mod scene_bridge;
 mod scene_io;
@@ -129,6 +131,8 @@ struct EngineHost {
     asset_watcher: AssetWatcher,
     asset_reloads: u64,
     last_asset_reload_error: String,
+    pending_capture_path: Option<PathBuf>,
+    last_capture_bytes: usize,
     dx12_validation: bool,
     initial_size: (u32, u32),
 }
@@ -293,6 +297,8 @@ impl EngineHost {
             asset_watcher,
             asset_reloads: 0,
             last_asset_reload_error: String::new(),
+            pending_capture_path: None,
+            last_capture_bytes: 0,
             dx12_validation,
             initial_size,
         }
@@ -1071,6 +1077,17 @@ impl EngineHost {
             return;
         }
 
+        let capture_job = self.pending_capture_path.take().map(|out_path| {
+            let (staging, padded_bpr) = png_capture::enqueue_texture_readback(
+                &rt.gpu.device,
+                &mut encoder,
+                tex,
+                width,
+                height,
+            );
+            (out_path, staging, padded_bpr)
+        });
+
         // Transition shared DX12 render target back to D3D12_RESOURCE_STATE_COMMON (`PRESENT`)
         // before handing off to cross-process DX11 consumer.
         encoder.transition_resources(
@@ -1083,6 +1100,31 @@ impl EngineHost {
         );
 
         rt.gpu.queue.submit(Some(encoder.finish()));
+
+        if let Some((out_path, staging, padded_bpr)) = capture_job {
+            match png_capture::finalize_readback_to_png(
+                &rt.gpu.device,
+                staging,
+                width,
+                height,
+                padded_bpr,
+                &out_path,
+            ) {
+                Ok(bytes) => {
+                    self.last_capture_bytes = bytes;
+                    self.scene_bridge.push_log(format!(
+                        "[capture] Saved {width}x{height} PNG ({bytes} B) -> {}",
+                        out_path.display()
+                    ));
+                }
+                Err(e) => {
+                    self.last_capture_bytes = 0;
+                    eprintln!("[engine_host] viewport capture error: {e}");
+                    self.scene_bridge
+                        .push_log(format!("[capture] failed: {e}"));
+                }
+            }
+        }
 
         if let Err(e) = rt
             .surface_ring
@@ -1584,6 +1626,9 @@ impl EngineHost {
                         self.scene_bridge
                             .push_log(format!("[asset_watcher] ForceReloadAsset rejected: {e}"));
                     }
+                }
+                EditorRequest::CaptureViewport { path } => {
+                    self.pending_capture_path = Some(PathBuf::from(path));
                 }
                 EditorRequest::Ping | EditorRequest::GetState => {}
             }
@@ -2137,6 +2182,25 @@ fn run_script_mode(host: &mut EngineHost) {
                 match host.export_audio_wav(&path) {
                     Ok(bytes) => println!("[OK] export_audio_wav bytes={bytes}"),
                     Err(e) => println!("[ERR] export_audio_wav: {e}"),
+                }
+            }
+            "capture_png" => {
+                let path = PathBuf::from(arg);
+                if host.render_runtime.is_none() {
+                    println!("[ERR] capture_png requires render runtime (run toggle_render first)");
+                } else {
+                    host.last_capture_bytes = 0;
+                    host.pending_capture_path = Some(path.clone());
+                    host.step_render_frame();
+                    if host.last_capture_bytes > 0 {
+                        println!(
+                            "[OK] capture_png bytes={} path={}",
+                            host.last_capture_bytes,
+                            path.display()
+                        );
+                    } else {
+                        println!("[ERR] capture_png failed for {}", path.display());
+                    }
                 }
             }
             "audio_bus" => {
@@ -2931,6 +2995,65 @@ fn main() {
                         std::process::exit(cli::CliExitCode::RuntimeError as i32);
                     }
                     return;
+                }
+                cli::CliCommand::Capture {
+                    out,
+                    template,
+                    width,
+                    height,
+                    ticks,
+                } => {
+                    let mut host = EngineHost::new(true, (width, height));
+                    if let Err(e) = host.load_initial_logic() {
+                        let res = cli::CliResult::err("capture", cli::CliExitCode::RuntimeError, e);
+                        println!("{}", cli::format_cli_result(&res, inv.flags.json));
+                        std::process::exit(res.exit_code as i32);
+                    }
+                    if let Err(e) = host.ensure_render_runtime() {
+                        let res = cli::CliResult::err("capture", cli::CliExitCode::RuntimeError, e);
+                        println!("{}", cli::format_cli_result(&res, inv.flags.json));
+                        host.shutdown();
+                        std::process::exit(res.exit_code as i32);
+                    }
+                    host.scene_bridge.load_template_scene(&mut host.world, &template);
+                    for _ in 0..ticks {
+                        let _ = host.run_one_sim_tick(1.0 / 60.0);
+                        host.step_render_frame();
+                    }
+                    host.last_capture_bytes = 0;
+                    host.pending_capture_path = Some(out.clone());
+                    host.step_render_frame();
+                    let bytes = host.last_capture_bytes;
+                    let val_errs = host
+                        .render_runtime
+                        .as_ref()
+                        .map(|rt| rt.surface_ring.validation_error_count(&rt.gpu.device))
+                        .unwrap_or(0);
+                    let vram_creates = host
+                        .render_runtime
+                        .as_ref()
+                        .map(|rt| rt.gpu_pool.creation_count())
+                        .unwrap_or(0);
+                    host.shutdown();
+                    let res = if bytes > 0 {
+                        cli::CliResult::ok(
+                            "capture",
+                            format!("captured {width}x{height} PNG ({bytes} B, dx12_val_errs={val_errs}) -> {}", out.display()),
+                            format!(
+                                "{{\"path\":\"{}\",\"template\":\"{}\",\"width\":{width},\"height\":{height},\"bytes\":{bytes},\"dx12_val_errs\":{val_errs},\"vram_creation_count\":{vram_creates}}}",
+                                cli::json_escape(&out.display().to_string()),
+                                cli::json_escape(&template)
+                            ),
+                        )
+                    } else {
+                        cli::CliResult::err(
+                            "capture",
+                            cli::CliExitCode::RuntimeError,
+                            format!("failed to capture viewport PNG to {}", out.display()),
+                        )
+                    };
+                    println!("{}", cli::format_cli_result(&res, inv.flags.json));
+                    std::process::exit(res.exit_code as i32);
                 }
                 _ => {
                     let res = cli::execute_standalone_command(&inv);

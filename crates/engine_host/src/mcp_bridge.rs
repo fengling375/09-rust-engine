@@ -3,33 +3,63 @@
 //! Translates standard MCP JSON-RPC 2.0 tool calls into existing `engine_ipc::EditorRequest`
 //! messages over Windows Named Pipe without touching `engine_sdk` or `engine_render_sdk`.
 
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use engine_ipc::{DEFAULT_PIPE_NAME, EditorRequest, EngineResponse, FieldValueDto};
 
-use crate::mcp_core::{JsonVal, McpEngineBackend, McpServerConfig, run_stdio_loop};
+use crate::mcp_core::{JsonVal, McpEngineBackend, McpServerConfig, parse_json, run_stdio_loop};
+use crate::plugin_registry::PluginRegistry;
 
 const MAX_RESP_BYTES: u64 = 524_288;
 
 pub struct NamedPipeBrpBackend {
+    project_root: PathBuf,
     pipe_name: String,
 }
 
 impl NamedPipeBrpBackend {
-    pub fn new(pipe_name: Option<String>) -> Self {
+    pub fn new(project_root: PathBuf, pipe_name: Option<String>) -> Self {
         Self {
+            project_root,
             pipe_name: pipe_name.unwrap_or_else(|| DEFAULT_PIPE_NAME.to_string()),
         }
     }
 
     fn send_brp(&self, req: &EditorRequest) -> Result<EngineResponse, String> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&self.pipe_name)
-            .map_err(|e| format!("engine_host BRP pipe '{}' unavailable: {e}", self.pipe_name))?;
+        let mut last_err = None;
+        let mut opened = None;
+        for _ in 0..25 {
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.pipe_name)
+            {
+                Ok(f) => {
+                    opened = Some(f);
+                    break;
+                }
+                Err(e) => {
+                    let retryable = e.kind() == io::ErrorKind::NotFound
+                        || e.raw_os_error() == Some(231); // ERROR_PIPE_BUSY
+                    last_err = Some(e);
+                    if !retryable {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                }
+            }
+        }
+        let file = opened.ok_or_else(|| {
+            format!(
+                "engine_host BRP pipe '{}' unavailable: {}",
+                self.pipe_name,
+                last_err.map(|e| e.to_string()).unwrap_or_default()
+            )
+        })?;
         let mut writer = file
             .try_clone()
             .map_err(|e| format!("failed to clone pipe handle: {e}"))?;
@@ -277,6 +307,59 @@ impl McpEngineBackend for NamedPipeBrpBackend {
             ("asset_reloads", JsonVal::Num(t.asset_reloads as f64)),
         ]))
     }
+
+    fn viewport_capture(&mut self, rel_path: &str) -> Result<JsonVal, String> {
+        let full_path = self.project_root.join(rel_path);
+        let _ = fs::remove_file(&full_path);
+        let full_str = full_path.to_string_lossy().to_string();
+        let _ = self.send_brp(&EditorRequest::CaptureViewport {
+            path: full_str.clone(),
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline {
+            if let Ok(bytes) = fs::read(&full_path)
+                && bytes.len() >= 32
+                && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+            {
+                let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+                let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+                return Ok(j_obj(vec![
+                    ("captured", JsonVal::Bool(true)),
+                    ("rel_path", JsonVal::Str(rel_path.to_string())),
+                    ("full_path", JsonVal::Str(full_str)),
+                    ("width", JsonVal::Num(width as f64)),
+                    ("height", JsonVal::Num(height as f64)),
+                    ("bytes", JsonVal::Num(bytes.len() as f64)),
+                ]));
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        Err(format!(
+            "viewport_capture timed out waiting for PNG at {}",
+            full_path.display()
+        ))
+    }
+
+    fn list_plugins(&mut self) -> Result<JsonVal, String> {
+        let plugins_dir = self.project_root.join("plugins");
+        let mut reg = PluginRegistry::new();
+        let ids = reg
+            .discover_dir(&plugins_dir)
+            .map_err(|e| format!("plugin discovery error: {e}"))?;
+        let order = reg
+            .resolve_load_order()
+            .map_err(|e| format!("plugin dependency resolution error: {e}"))?;
+        let plugins_val = parse_json(&reg.to_json_summary())
+            .map_err(|e| format!("plugin json parse error: {e}"))?;
+        Ok(j_obj(vec![
+            ("count", JsonVal::Num(ids.len() as f64)),
+            (
+                "load_order",
+                JsonVal::Arr(order.into_iter().map(JsonVal::Str).collect()),
+            ),
+            ("plugins", plugins_val),
+        ]))
+    }
 }
 
 pub fn run_mcp_stdio_server(
@@ -284,11 +367,11 @@ pub fn run_mcp_stdio_server(
     pipe_name: Option<String>,
 ) -> Result<usize, String> {
     let cfg = McpServerConfig {
-        project_root,
+        project_root: project_root.clone(),
         server_name: "09-rust-engine-mcp".to_string(),
         server_version: env!("CARGO_PKG_VERSION").to_string(),
     };
-    let mut backend = NamedPipeBrpBackend::new(pipe_name);
+    let mut backend = NamedPipeBrpBackend::new(project_root, pipe_name);
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
     run_stdio_loop(stdin.lock(), &mut stdout, &cfg, &mut backend)

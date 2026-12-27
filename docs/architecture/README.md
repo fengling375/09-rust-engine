@@ -1,7 +1,7 @@
-# `09-rust-engine` 下一阶段架构规格与 Rust API 契约索引（Phase 8 – Phase 9）
+# `09-rust-engine` 架构规格、UE 风格插件蓝图与 Rust API 契约索引（Phase 8 – Phase 10+）
 
-> 本目录沉淀 Phase 8A ~ Phase 9B 的冻结工程规格与纯 Rust 2024 未实现 API 契约（零外部依赖、独立 `rustc --edition 2024 --test -D warnings` 0 告警通过）。  
-> **设计目的**：让后续会话或低成本派单模型（`dsh` via `agent-cast`）无需重新做架构探索，可直接按本目录的 Trait / DTO / 不变量与验收矩阵逐阶段落地实现。
+> 本目录沉淀 Phase 8A ~ Phase 10+ 的冻结工程规格、UE 风格模块化插件架构、全景引擎功能规划，以及纯 Rust 2024 API 契约（零外部依赖、独立 `rustc --edition 2024 --test -D warnings` 0 告警通过）。  
+> **设计目的**：重要底座优先推进，非核心或品类相关功能以 UE 风格插件形态规划并冻结契约，让后续会话或低成本派单模型（`dsh` via `agent-cast`）无需重复探索即可逐项落地。
 
 ---
 
@@ -15,7 +15,9 @@
 | **Phase 8D（主线 P0 · CLI）** | [PHASE8D_CLI_I18N_SPEC.md](PHASE8D_CLI_I18N_SPEC.md) | [contracts/phase8d_cli_i18n_api.rs](contracts/phase8d_cli_i18n_api.rs) | 无头自动化 CLI（`project`/`scene`/`asset`/`capture`/`mcp serve`/`doctor`）、`--json` 统一信封与确定性退出码（0/2/3/4） |
 | **Phase 8E（主线 P0 · 多语言）** | [PHASE8D_CLI_I18N_SPEC.md](PHASE8D_CLI_I18N_SPEC.md) | [contracts/phase8d_cli_i18n_api.rs](contracts/phase8d_cli_i18n_api.rs) | 内置 `zh-CN`/`en-US` 100% 键覆盖 + 外部 `.ron` 语言包扩展 + 无重启热切换与安全插值回退链 |
 | **Phase 9A（前瞻调研）** | [PHASE9_CROSSPLATFORM_MCP_SPEC.md](PHASE9_CROSSPLATFORM_MCP_SPEC.md) | [contracts/phase9_platform_mcp_api.rs](contracts/phase9_platform_mcp_api.rs) | 严禁 CPU 回读（`RenderImage`）；Windows DXGI / macOS `IOSurface` / Linux `DMA-BUF` 零拷贝句柄与 GPU 时间线同步 |
-| **Phase 9B（主线 P0 · MCP）** | [PHASE9_CROSSPLATFORM_MCP_SPEC.md](PHASE9_CROSSPLATFORM_MCP_SPEC.md) | [contracts/phase9_platform_mcp_api.rs](contracts/phase9_platform_mcp_api.rs) | `engine_mcp_bridge` 只读复用 `engine_ipc` Named Pipe BRP；路径 jail + 有限浮点 + 速率限制 |
+| **Phase 9B / 9B+（已完成 · MCP + DX12 截图）** | [PHASE9_CROSSPLATFORM_MCP_SPEC.md](PHASE9_CROSSPLATFORM_MCP_SPEC.md) | [contracts/phase9_platform_mcp_api.rs](contracts/phase9_platform_mcp_api.rs) | 10 个标准 MCP 工具（含 `viewport_capture` 按需 DX12 PNG 截图与 `engine_list_plugins`）；路径 jail + 有限浮点边界 |
+| **Phase 9C（已完成 · UE 风格插件系统）** | [PLUGIN_ARCHITECTURE_UE_STYLE.md](PLUGIN_ARCHITECTURE_UE_STYLE.md) | [`crates/engine_host/src/plugin_registry.rs`](../../crates/engine_host/src/plugin_registry.rs) | `*.plugin.ron` 清单、`PluginCategory`/`LoadingPhase`、Kahn 拓扑排序与依赖启停保护、双态 `cdylib`+`rlib` 零 DLL |
+| **Phase 10+（全景总路线图 & Sprint B 契约）** | [MASTER_ENGINE_ROADMAP.md](MASTER_ENGINE_ROADMAP.md) | [contracts/phase10_pak_asset_character_api.rs](contracts/phase10_pak_asset_character_api.rs) | `.pak` VFS 与资产烘焙、泛型代际 `AssetHandle<T>`、运动学角色控制器/碰撞事件、增强型输入上下文栈与 10 大领域 30+ 插件规划 |
 
 ---
 

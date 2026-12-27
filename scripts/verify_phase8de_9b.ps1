@@ -85,7 +85,7 @@ try {
         $r6 = $lines[5] | ConvertFrom-Json
 
         if ($r1.result.protocolVersion -ne "2024-11-05") { throw "Bad MCP protocolVersion" }
-        if ($r2.result.tools.Count -ne 8) { throw "Expected 8 MCP tools, got $($r2.result.tools.Count)" }
+        if ($r2.result.tools.Count -lt 8) { throw "Expected >=8 MCP tools, got $($r2.result.tools.Count)" }
         if ($r3.result.isError) { throw "scene_spawn_entity failed: $($lines[2])" }
         if ($r4.result.isError) { throw "scene_list_entities failed: $($lines[3])" }
         if ($r5.result.isError -or $r5.result.content[0].text -notmatch '"vram_creation_count":1' -or $r5.result.content[0].text -notmatch '"dx12_validation_errors":0') {

@@ -1,0 +1,17 @@
+// UE-Style Plugin Descriptor for 09-rust-engine (Phase 9C)
+(
+    schema_version: 1,
+    id: "plugin_logic",
+    display_name: "Core Gameplay Logic",
+    version: "0.7.0",
+    category: Runtime,
+    loading_phase: Default,
+    enabled_by_default: true,
+    can_contain_content: false,
+    hot_reloadable: true,
+    abi_version: 1,
+    dylib_stem: Some("plugin_logic"),
+    dependencies: [],
+    author: "09-rust-engine",
+    description: "Multi-threaded 16-worker ECS gameplay systems with live dylib hot-reload, PDB source debugging & bevy_reflect RON migration.",
+)

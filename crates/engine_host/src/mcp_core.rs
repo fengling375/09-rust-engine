@@ -449,6 +449,8 @@ pub trait McpEngineBackend {
     fn set_post_process(&mut self, exposure: f32, bloom: f32, vignette: f32, fog: f32) -> Result<JsonVal, String>;
     fn scene_save_load(&mut self, action: &str, rel_path: &str) -> Result<JsonVal, String>;
     fn get_profiler_stats(&mut self) -> Result<JsonVal, String>;
+    fn viewport_capture(&mut self, rel_path: &str) -> Result<JsonVal, String>;
+    fn list_plugins(&mut self) -> Result<JsonVal, String>;
 }
 
 pub struct McpServerConfig {
@@ -564,6 +566,19 @@ pub fn mcp_tools_catalog_json() -> JsonVal {
         tool(
             "engine_get_profiler_stats",
             "Read frame time, FPS, draw call and memory profiler counters.",
+            req_obj(vec![], &[]),
+        ),
+        tool(
+            "viewport_capture",
+            "Capture the live DX12 viewport on demand to a PNG file under captures/ relative to project root.",
+            req_obj(
+                vec![("rel_path", obj(vec![("type", strv("string"))]))],
+                &["rel_path"],
+            ),
+        ),
+        tool(
+            "engine_list_plugins",
+            "Discover UE-style *.plugin.ron manifests and return plugin metadata + topological load order.",
             req_obj(vec![], &[]),
         ),
     ])
@@ -684,6 +699,20 @@ fn execute_tool<B: McpEngineBackend>(
             backend.scene_save_load(action, &clean_rel)
         }
         "engine_get_profiler_stats" => backend.get_profiler_stats(),
+        "viewport_capture" => {
+            let rel = args.get("rel_path").and_then(JsonVal::as_str).ok_or("rel_path is required")?;
+            if !rel.to_ascii_lowercase().ends_with(".png") {
+                return Err("viewport_capture rel_path must end with .png".to_string());
+            }
+            let jailed = validate_jailed_path(&cfg.project_root, rel, Some("captures/"))?;
+            let clean_rel = jailed
+                .strip_prefix(&cfg.project_root)
+                .unwrap_or(&jailed)
+                .to_string_lossy()
+                .replace('\\', "/");
+            backend.viewport_capture(&clean_rel)
+        }
+        "engine_list_plugins" => backend.list_plugins(),
         other => return Err(format!("unknown tool '{other}'")),
     }
 }
@@ -847,6 +876,15 @@ mod tests {
         fn get_profiler_stats(&mut self) -> Result<JsonVal, String> {
             Ok(obj(vec![("fps", JsonVal::Num(60.0))]))
         }
+        fn viewport_capture(&mut self, rel_path: &str) -> Result<JsonVal, String> {
+            Ok(obj(vec![
+                ("captured", JsonVal::Bool(true)),
+                ("rel_path", strv(rel_path)),
+            ]))
+        }
+        fn list_plugins(&mut self) -> Result<JsonVal, String> {
+            Ok(obj(vec![("count", JsonVal::Num(5.0))]))
+        }
     }
 
     fn temp_root() -> PathBuf {
@@ -902,9 +940,11 @@ mod tests {
 
         let list = response_value(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, &mut backend, &cfg);
         let tools = list.get("result").unwrap().get("tools").unwrap().as_arr().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 10);
         assert_eq!(tools[0].get("name").unwrap().as_str(), Some("scene_list_entities"));
         assert_eq!(tools[7].get("name").unwrap().as_str(), Some("engine_get_profiler_stats"));
+        assert_eq!(tools[8].get("name").unwrap().as_str(), Some("viewport_capture"));
+        assert_eq!(tools[9].get("name").unwrap().as_str(), Some("engine_list_plugins"));
 
         let unknown = response_value(r#"{"jsonrpc":"2.0","id":3,"method":"bogus"}"#, &mut backend, &cfg);
         assert_eq!(unknown.get("error").unwrap().get("code").unwrap().as_f64(), Some(-32601.0));
@@ -953,6 +993,19 @@ mod tests {
             assert_eq!(resp.get("result").unwrap().get("isError").unwrap().as_bool(), Some(true), "{rel}");
         }
         assert!(validate_jailed_path(&root, "scenes/level01.json", Some("scenes/")).is_ok());
+
+        let bad_cap = response_value(
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"viewport_capture","arguments":{"rel_path":"../evil.png"}}}"#,
+            &mut backend,
+            &cfg,
+        );
+        assert_eq!(bad_cap.get("result").unwrap().get("isError").unwrap().as_bool(), Some(true));
+        let ok_cap = response_value(
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"viewport_capture","arguments":{"rel_path":"captures/shot.png"}}}"#,
+            &mut backend,
+            &cfg,
+        );
+        assert_eq!(ok_cap.get("result").unwrap().get("isError").unwrap().as_bool(), Some(false));
 
         for scale in [[0.0, 1.0, 1.0], [0.001, 1.0, 1.0], [1001.0, 1.0, 1.0]] {
             let line = format!(

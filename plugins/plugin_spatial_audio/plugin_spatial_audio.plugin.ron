@@ -1,0 +1,19 @@
+// UE-Style Plugin Descriptor for 09-rust-engine (Phase 9C)
+(
+    schema_version: 1,
+    id: "plugin_spatial_audio",
+    display_name: "Spatial 3D Audio & 5-Bus Mixer",
+    version: "0.7.0",
+    category: Runtime,
+    loading_phase: PostDefault,
+    enabled_by_default: false,
+    can_contain_content: true,
+    hot_reloadable: true,
+    abi_version: 1,
+    dylib_stem: Some("plugin_spatial_audio"),
+    dependencies: [
+        (id: "plugin_physics", optional: true),
+    ],
+    author: "09-rust-engine",
+    description: "48kHz stereo cpal WASAPI 3D spatial audio, pure-std WAV PCM/IEEE-f32 decoder, and lock-free Master/BGM/SFX/UI/Voice bus mixer.",
+)

@@ -7,6 +7,8 @@ use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use crate::plugin_registry::PluginRegistry;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum CliExitCode {
@@ -44,6 +46,23 @@ pub enum CliCommand {
     },
     Doctor {
         project_dir: PathBuf,
+    },
+    PluginList {
+        dir: PathBuf,
+    },
+    PluginValidate {
+        dir: PathBuf,
+    },
+    PluginInfo {
+        id: String,
+        dir: PathBuf,
+    },
+    Capture {
+        out: PathBuf,
+        template: String,
+        width: u32,
+        height: u32,
+        ticks: u32,
     },
     McpServe {
         project_root: PathBuf,
@@ -385,6 +404,171 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliInvocation, CliResult> {
                 command: CliCommand::Doctor { project_dir },
             })
         }
+        "plugin" => {
+            let Some(action) = rest.get(1).map(String::as_str) else {
+                return Err(CliResult::err(
+                    "plugin",
+                    CliExitCode::UsageOrValidation,
+                    "expected subcommand: plugin <list|validate|info>",
+                ));
+            };
+            let parse_dir_flag = |start: usize| -> Result<PathBuf, CliResult> {
+                let mut dir = PathBuf::from("plugins");
+                let mut j = start;
+                while j < rest.len() {
+                    match rest[j].as_str() {
+                        "--dir" => {
+                            let Some(v) = rest.get(j + 1) else {
+                                return Err(CliResult::err(
+                                    "plugin",
+                                    CliExitCode::UsageOrValidation,
+                                    "--dir requires a path",
+                                ));
+                            };
+                            dir = PathBuf::from(v);
+                            j += 2;
+                        }
+                        other => {
+                            return Err(CliResult::err(
+                                "plugin",
+                                CliExitCode::UsageOrValidation,
+                                format!("unknown plugin flag '{other}'"),
+                            ));
+                        }
+                    }
+                }
+                Ok(dir)
+            };
+            match action {
+                "list" => Ok(CliInvocation {
+                    flags,
+                    command: CliCommand::PluginList {
+                        dir: parse_dir_flag(2)?,
+                    },
+                }),
+                "validate" => Ok(CliInvocation {
+                    flags,
+                    command: CliCommand::PluginValidate {
+                        dir: parse_dir_flag(2)?,
+                    },
+                }),
+                "info" => {
+                    let Some(id) = rest.get(2).cloned() else {
+                        return Err(CliResult::err(
+                            "plugin.info",
+                            CliExitCode::UsageOrValidation,
+                            "usage: plugin info <plugin_id> [--dir <plugins_dir>]",
+                        ));
+                    };
+                    Ok(CliInvocation {
+                        flags,
+                        command: CliCommand::PluginInfo {
+                            id,
+                            dir: parse_dir_flag(3)?,
+                        },
+                    })
+                }
+                other => Err(CliResult::err(
+                    "plugin",
+                    CliExitCode::UsageOrValidation,
+                    format!("unknown plugin subcommand '{other}'"),
+                )),
+            }
+        }
+        "capture" => {
+            let mut out = PathBuf::from("captures/viewport.png");
+            let mut template = "starter_demo".to_string();
+            let mut width = 1280u32;
+            let mut height = 720u32;
+            let mut ticks = 8u32;
+            let mut j = 1;
+            while j < rest.len() {
+                match rest[j].as_str() {
+                    "--out" => {
+                        let Some(v) = rest.get(j + 1) else {
+                            return Err(CliResult::err(
+                                "capture",
+                                CliExitCode::UsageOrValidation,
+                                "--out requires a PNG path",
+                            ));
+                        };
+                        out = PathBuf::from(v);
+                        j += 2;
+                    }
+                    "--template" => {
+                        let Some(v) = rest.get(j + 1) else {
+                            return Err(CliResult::err(
+                                "capture",
+                                CliExitCode::UsageOrValidation,
+                                "--template requires a template id",
+                            ));
+                        };
+                        template = v.clone();
+                        j += 2;
+                    }
+                    "--width" => {
+                        let Some(v) = rest.get(j + 1).and_then(|s| s.parse::<u32>().ok()) else {
+                            return Err(CliResult::err(
+                                "capture",
+                                CliExitCode::UsageOrValidation,
+                                "--width requires an integer 64..=4096",
+                            ));
+                        };
+                        width = v.clamp(64, 4096);
+                        j += 2;
+                    }
+                    "--height" => {
+                        let Some(v) = rest.get(j + 1).and_then(|s| s.parse::<u32>().ok()) else {
+                            return Err(CliResult::err(
+                                "capture",
+                                CliExitCode::UsageOrValidation,
+                                "--height requires an integer 64..=4096",
+                            ));
+                        };
+                        height = v.clamp(64, 4096);
+                        j += 2;
+                    }
+                    "--ticks" => {
+                        let Some(v) = rest.get(j + 1).and_then(|s| s.parse::<u32>().ok()) else {
+                            return Err(CliResult::err(
+                                "capture",
+                                CliExitCode::UsageOrValidation,
+                                "--ticks requires a non-negative integer",
+                            ));
+                        };
+                        ticks = v.clamp(1, 600);
+                        j += 2;
+                    }
+                    other => {
+                        return Err(CliResult::err(
+                            "capture",
+                            CliExitCode::UsageOrValidation,
+                            format!("unknown capture flag '{other}'"),
+                        ));
+                    }
+                }
+            }
+            if !matches!(
+                template.as_str(),
+                "empty_3d" | "starter_demo" | "physics_playground"
+            ) {
+                return Err(CliResult::err(
+                    "capture",
+                    CliExitCode::UsageOrValidation,
+                    format!("invalid template '{template}'"),
+                ));
+            }
+            Ok(CliInvocation {
+                flags,
+                command: CliCommand::Capture {
+                    out,
+                    template,
+                    width,
+                    height,
+                    ticks,
+                },
+            })
+        }
         "mcp" => {
             let mut j = 1;
             if rest.get(1).map(String::as_str) == Some("serve") {
@@ -546,14 +730,14 @@ pub fn execute_standalone_command(inv: &CliInvocation) -> CliResult {
     match &inv.command {
         CliCommand::Help => {
             let summary = if is_en {
-                "09-rust-engine CLI: project <new|info> | scene <validate|inspect> | asset check | doctor | mcp serve [--json] [--lang zh-CN|en-US]"
+                "09-rust-engine CLI: project <new|info> | scene <validate|inspect> | asset check | plugin <list|validate|info> | capture | doctor | mcp serve [--json] [--lang zh-CN|en-US]"
             } else {
-                "09-rust-engine 原生 CLI：project <new|info> | scene <validate|inspect> | asset check | doctor | mcp serve [--json] [--lang zh-CN|en-US]"
+                "09-rust-engine 原生 CLI：project <new|info> | scene <validate|inspect> | asset check | plugin <list|validate|info> | capture | doctor | mcp serve [--json] [--lang zh-CN|en-US]"
             };
             CliResult::ok(
                 "help",
                 summary,
-                "{\"commands\":[\"project new\",\"project info\",\"scene validate\",\"scene inspect\",\"asset check\",\"doctor\",\"mcp serve\"]}".to_string(),
+                "{\"commands\":[\"project new\",\"project info\",\"scene validate\",\"scene inspect\",\"asset check\",\"plugin list\",\"plugin validate\",\"plugin info\",\"capture\",\"doctor\",\"mcp serve\"]}".to_string(),
             )
         }
         CliCommand::ProjectNew {
@@ -771,6 +955,102 @@ pub fn execute_standalone_command(inv: &CliInvocation) -> CliResult {
                 data,
             )
         }
+        CliCommand::PluginList { dir } => {
+            let mut reg = PluginRegistry::new();
+            match reg.discover_dir(dir) {
+                Ok(ids) => {
+                    let order = reg.resolve_load_order().unwrap_or_default();
+                    let order_json = order
+                        .iter()
+                        .map(|s| format!("\"{}\"", json_escape(s)))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let data = format!(
+                        "{{\"dir\":\"{}\",\"count\":{},\"load_order\":[{order_json}],\"plugins\":{}}}",
+                        json_escape(&dir.display().to_string()),
+                        ids.len(),
+                        reg.to_json_summary()
+                    );
+                    CliResult::ok(
+                        "plugin.list",
+                        format!("{} plugin(s) discovered in {} (enabled order: {:?})", ids.len(), dir.display(), order),
+                        data,
+                    )
+                }
+                Err(e) => CliResult::err("plugin.list", CliExitCode::IoError, e.to_string()),
+            }
+        }
+        CliCommand::PluginValidate { dir } => {
+            let mut reg = PluginRegistry::new();
+            match reg.discover_dir(dir) {
+                Ok(ids) => match reg.resolve_load_order() {
+                    Ok(order) => {
+                        let order_json = order
+                            .iter()
+                            .map(|s| format!("\"{}\"", json_escape(s)))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let data = format!(
+                            "{{\"valid\":true,\"count\":{},\"load_order\":[{order_json}]}}",
+                            ids.len()
+                        );
+                        CliResult::ok(
+                            "plugin.validate",
+                            format!("{} plugin manifest(s) valid; topological order resolved ({} enabled)", ids.len(), order.len()),
+                            data,
+                        )
+                    }
+                    Err(e) => CliResult::err(
+                        "plugin.validate",
+                        CliExitCode::UsageOrValidation,
+                        e.to_string(),
+                    ),
+                },
+                Err(e) => CliResult::err(
+                    "plugin.validate",
+                    CliExitCode::UsageOrValidation,
+                    e.to_string(),
+                ),
+            }
+        }
+        CliCommand::PluginInfo { id, dir } => {
+            let mut reg = PluginRegistry::new();
+            if let Err(e) = reg.discover_dir(dir) {
+                return CliResult::err("plugin.info", CliExitCode::IoError, e.to_string());
+            }
+            let Some(p) = reg.get(id) else {
+                return CliResult::err(
+                    "plugin.info",
+                    CliExitCode::UsageOrValidation,
+                    format!("plugin '{}' not found in {}", id, dir.display()),
+                );
+            };
+            let m = &p.manifest;
+            let data = format!(
+                "{{\"id\":\"{}\",\"display_name\":\"{}\",\"version\":\"{}\",\"category\":\"{}\",\"loading_phase\":\"{}\",\"enabled_by_default\":{},\"hot_reloadable\":{},\"dylib_stem\":{}}}",
+                json_escape(&m.id),
+                json_escape(&m.display_name),
+                json_escape(&m.version),
+                m.category.as_str(),
+                m.loading_phase.as_str(),
+                m.enabled_by_default,
+                m.hot_reloadable,
+                match &m.dylib_stem {
+                    Some(s) => format!("\"{}\"", json_escape(s)),
+                    None => "null".to_string(),
+                }
+            );
+            CliResult::ok(
+                "plugin.info",
+                format!("{} v{} [{} / {}]", m.display_name, m.version, m.category.as_str(), m.loading_phase.as_str()),
+                data,
+            )
+        }
+        CliCommand::Capture { .. } => CliResult::err(
+            "capture",
+            CliExitCode::RuntimeError,
+            "capture must be executed by engine_host GPU entrypoint",
+        ),
         CliCommand::McpServe { .. } => CliResult::err(
             "mcp.serve",
             CliExitCode::RuntimeError,

@@ -294,6 +294,9 @@ pub enum EditorRequest {
     ForceReloadAsset {
         relative_path: String,
     },
+    CaptureViewport {
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
