@@ -148,7 +148,7 @@ impl GpuResourcePool {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let (verts, indices) = build_lit_cube_mesh();
         let grid_verts = build_floor_grid_lines();
-        let gizmo_verts = build_gizmo_axis_lines();
+        let gizmo_verts = build_gizmo_axis_mesh();
         let (ground_verts, ground_indices) = build_ground_plane_mesh();
         let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("host_persistent_cube_vb"),
@@ -1247,59 +1247,120 @@ fn build_floor_grid_lines() -> Vec<CubeVertex> {
     verts
 }
 
-/// Screen-space scaled 3D RGB Transform Gizmo (unit length = 1.35 in local gizmo space).
-/// Includes thick multi-strand shafts + 4-barb 3D arrowheads for X (red), Y (green), Z (blue).
-fn build_gizmo_axis_lines() -> Vec<CubeVertex> {
-    let len = 1.35_f32;
-    let head_back = 1.08_f32;
-    let head_r = 0.11_f32;
-    let thick = 0.014_f32;
+/// Solid, screen-constant 3D Transform Gizmo (local tip length = 1.35 gizmo units,
+/// scaled by the caller's `gizmo_scale`). 8-sided solid cylinder shafts with 12-sided
+/// solid cone arrowheads (subtle top/side shading for 3D volume) for X (red), Y (green),
+/// Z (blue) around a neutral pivot octahedron.
+/// Triangle list: rendered by `plugin_render`'s depth-tested solid gizmo pipeline.
+fn build_gizmo_axis_mesh() -> Vec<CubeVertex> {
+    const TIP: f32 = 1.35;
+    const HEAD_BASE: f32 = 1.08;
+    const HEAD_RADIUS: f32 = 0.088;
+    const SHAFT_RADIUS: f32 = 0.024;
+    const PIVOT_RADIUS: f32 = 0.056;
+    const SHAFT_SEGS: usize = 8;
+    const CONE_SEGS: usize = 12;
+    // Display-encoded (sRGB) axis colors matching UE/Blender conventions; overlay pass
+    // writes straight to SDR target after tonemapping.
+    let red = [0.96, 0.28, 0.28];
+    let green = [0.26, 0.88, 0.42];
+    let blue = [0.24, 0.60, 1.00];
+    let neutral = [0.92, 0.93, 0.96];
     let normal = [0.0, 1.0, 0.0];
-    let red = [0.98, 0.26, 0.26];
-    let green = [0.24, 0.94, 0.38];
-    let blue = [0.26, 0.58, 0.99];
 
-    let mut verts = Vec::with_capacity(96);
-    let mut push_seg = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
-        verts.push(CubeVertex::new_static(a, normal, c, [0.0, 0.0]));
-        verts.push(CubeVertex::new_static(b, normal, c, [0.0, 0.0]));
-    };
+    fn point(dir: [f32; 3], u: [f32; 3], v: [f32; 3], d: f32, ou: f32, ov: f32) -> [f32; 3] {
+        [
+            dir[0] * d + u[0] * ou + v[0] * ov,
+            dir[1] * d + u[1] * ou + v[1] * ov,
+            dir[2] * d + u[2] * ou + v[2] * ov,
+        ]
+    }
+    fn shade(color: [f32; 3], factor: f32) -> [f32; 3] {
+        [
+            (color[0] * factor).clamp(0.0, 1.0),
+            (color[1] * factor).clamp(0.0, 1.0),
+            (color[2] * factor).clamp(0.0, 1.0),
+        ]
+    }
+    fn tri(
+        verts: &mut Vec<CubeVertex>,
+        a: [f32; 3],
+        b: [f32; 3],
+        c: [f32; 3],
+        color: [f32; 3],
+        normal: [f32; 3],
+    ) {
+        for pos in [a, b, c] {
+            verts.push(CubeVertex::new_static(pos, normal, color, [0.0, 0.0]));
+        }
+    }
+    fn quad(
+        verts: &mut Vec<CubeVertex>,
+        a: [f32; 3],
+        b: [f32; 3],
+        c: [f32; 3],
+        d: [f32; 3],
+        color: [f32; 3],
+        normal: [f32; 3],
+    ) {
+        tri(verts, a, b, c, color, normal);
+        tri(verts, a, c, d, color, normal);
+    }
 
-    // +X axis (Red): shaft + offset strands + 4-barb arrowhead
-    for &(oy, oz) in &[(0.0, 0.0), (thick, 0.0), (-thick, 0.0), (0.0, thick), (0.0, -thick)] {
-        push_seg([0.0, oy, oz], [len, oy, oz], red);
-    }
-    for &(by, bz) in &[(head_r, 0.0), (-head_r, 0.0), (0.0, head_r), (0.0, -head_r)] {
-        push_seg([len, 0.0, 0.0], [head_back, by, bz], red);
-    }
-    push_seg([head_back, head_r, 0.0], [head_back, 0.0, head_r], red);
-    push_seg([head_back, 0.0, head_r], [head_back, -head_r, 0.0], red);
-    push_seg([head_back, -head_r, 0.0], [head_back, 0.0, -head_r], red);
-    push_seg([head_back, 0.0, -head_r], [head_back, head_r, 0.0], red);
+    let mut verts = Vec::with_capacity(420);
+    let axes = [
+        ([1.0_f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], red),
+        ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], green),
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], blue),
+    ];
+    for (dir, u, v, color) in axes {
+        // 8-sided solid cylinder shaft with directional pseudo-shading for crisp 3D depth.
+        for i in 0..SHAFT_SEGS {
+            let a0 = (i as f32 / SHAFT_SEGS as f32) * std::f32::consts::TAU;
+            let a1 = ((i + 1) as f32 / SHAFT_SEGS as f32) * std::f32::consts::TAU;
+            let mid = 0.5 * (a0 + a1);
+            let k = 0.82 + 0.18 * (mid.cos() * 0.6 + mid.sin() * 0.4);
+            let c = shade(color, k);
+            let p0_start = point(dir, u, v, PIVOT_RADIUS * 0.6, SHAFT_RADIUS * a0.cos(), SHAFT_RADIUS * a0.sin());
+            let p1_start = point(dir, u, v, PIVOT_RADIUS * 0.6, SHAFT_RADIUS * a1.cos(), SHAFT_RADIUS * a1.sin());
+            let p0_end = point(dir, u, v, HEAD_BASE, SHAFT_RADIUS * a0.cos(), SHAFT_RADIUS * a0.sin());
+            let p1_end = point(dir, u, v, HEAD_BASE, SHAFT_RADIUS * a1.cos(), SHAFT_RADIUS * a1.sin());
+            quad(&mut verts, p0_start, p1_start, p1_end, p0_end, c, normal);
+        }
 
-    // +Y axis (Green): shaft + offset strands + 4-barb arrowhead
-    for &(ox, oz) in &[(0.0, 0.0), (thick, 0.0), (-thick, 0.0), (0.0, thick), (0.0, -thick)] {
-        push_seg([ox, 0.0, oz], [ox, len, oz], green);
+        // 12-sided solid cone arrowhead + base cap.
+        let apex = point(dir, u, v, TIP, 0.0, 0.0);
+        let base_center = point(dir, u, v, HEAD_BASE, 0.0, 0.0);
+        let cap_color = shade(color, 0.68);
+        for i in 0..CONE_SEGS {
+            let a0 = (i as f32 / CONE_SEGS as f32) * std::f32::consts::TAU;
+            let a1 = ((i + 1) as f32 / CONE_SEGS as f32) * std::f32::consts::TAU;
+            let mid = 0.5 * (a0 + a1);
+            let k = 0.80 + 0.24 * (mid.cos() * 0.6 + mid.sin() * 0.4);
+            let side_color = shade(color, k);
+            let b0 = point(dir, u, v, HEAD_BASE, HEAD_RADIUS * a0.cos(), HEAD_RADIUS * a0.sin());
+            let b1 = point(dir, u, v, HEAD_BASE, HEAD_RADIUS * a1.cos(), HEAD_RADIUS * a1.sin());
+            tri(&mut verts, b0, b1, apex, side_color, normal);
+            tri(&mut verts, base_center, b1, b0, cap_color, normal);
+        }
     }
-    for &(bx, bz) in &[(head_r, 0.0), (-head_r, 0.0), (0.0, head_r), (0.0, -head_r)] {
-        push_seg([0.0, len, 0.0], [bx, head_back, bz], green);
-    }
-    push_seg([head_r, head_back, 0.0], [0.0, head_back, head_r], green);
-    push_seg([0.0, head_back, head_r], [-head_r, head_back, 0.0], green);
-    push_seg([-head_r, head_back, 0.0], [0.0, head_back, -head_r], green);
-    push_seg([0.0, head_back, -head_r], [head_r, head_back, 0.0], green);
 
-    // +Z axis (Blue): shaft + offset strands + 4-barb arrowhead
-    for &(ox, oy) in &[(0.0, 0.0), (thick, 0.0), (-thick, 0.0), (0.0, thick), (0.0, -thick)] {
-        push_seg([ox, oy, 0.0], [ox, oy, len], blue);
+    // Neutral center pivot octahedron with subtle top/bottom shading.
+    let p = PIVOT_RADIUS;
+    let px = [p, 0.0, 0.0];
+    let nx = [-p, 0.0, 0.0];
+    let py = [0.0, p, 0.0];
+    let ny = [0.0, -p, 0.0];
+    let pz = [0.0, 0.0, p];
+    let nz = [0.0, 0.0, -p];
+    for (top, ring, shade_k) in [
+        (py, [px, pz, nx, nz], 1.00_f32),
+        (ny, [px, nz, nx, pz], 0.72_f32),
+    ] {
+        let col = shade(neutral, shade_k);
+        for i in 0..4 {
+            tri(&mut verts, top, ring[i], ring[(i + 1) % 4], col, normal);
+        }
     }
-    for &(bx, by) in &[(head_r, 0.0), (-head_r, 0.0), (0.0, head_r), (0.0, -head_r)] {
-        push_seg([0.0, 0.0, len], [bx, by, head_back], blue);
-    }
-    push_seg([head_r, 0.0, head_back], [0.0, head_r, head_back], blue);
-    push_seg([0.0, head_r, head_back], [-head_r, 0.0, head_back], blue);
-    push_seg([-head_r, 0.0, head_back], [0.0, -head_r, head_back], blue);
-    push_seg([0.0, -head_r, head_back], [head_r, 0.0, head_back], blue);
-
     verts
 }

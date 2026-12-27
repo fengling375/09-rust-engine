@@ -96,7 +96,7 @@ where
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::ACCENT_STEEL))
-                        .child("v0.7.0 · Project Hub"),
+                        .child("v0.7.0 · 项目中心"),
                 ),
         )
         .child({
@@ -123,7 +123,7 @@ where
                         .text_color(rgb(theme::TEXT_PRIMARY))
                         .cursor_pointer()
                         .on_click(move |_, _, _| cb_open(HubAction::OpenExistingDialog))
-                        .child("Open Existing Project..."),
+                        .child("打开已有项目..."),
                 )
                 .child(
                     div()
@@ -145,7 +145,7 @@ where
                         .text_color(rgb(theme::TEXT_MUTED))
                         .cursor_pointer()
                         .on_click(move |_, _, _| cb_quick(HubAction::QuickLaunchEmpty))
-                        .child("Quick Launch Empty 3D"),
+                        .child("快速进入空 3D"),
                 )
         });
 
@@ -174,13 +174,13 @@ where
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme::TEXT_PRIMARY))
-                        .child("No recent projects yet"),
+                        .child("暂无最近项目"),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("Create a new project on the right (Empty 3D is selected by default with 0 demo cubes) or open an existing project folder."),
+                        .child("在右侧新建项目（默认选中「空 3D 场景」，不含演示方块），或点击右上角打开已有项目目录。"),
                 ),
         );
     } else {
@@ -299,14 +299,14 @@ where
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("RECENT PROJECTS"),
+                        .child("最近项目"),
                 )
                 .child(
                     div()
                         .font_family(theme::MONO_FONT)
                         .text_size(px(10.0))
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child(format!("{} saved", state.recent.entries.len())),
+                        .child(format!("{} 个已保存", state.recent.entries.len())),
                 ),
         )
         .child(recent_list);
@@ -428,13 +428,13 @@ where
                         .text_size(px(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_PRIMARY))
-                        .child("Create New Project"),
+                        .child("新建项目"),
                 )
                 .child(
                     div()
                         .text_size(px(12.0))
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("Select a scene template. Empty 3D opens cleanly with a lit sky, directional sun, and y=0 ground grid."),
+                        .child("选择一个场景模板。默认「空 3D 场景」仅包含光照天空、方向光与 y=0 参考地网。"),
                 ),
         )
         .child(template_row)
@@ -463,7 +463,7 @@ where
                                         .text_size(px(11.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(theme::TEXT_MUTED))
-                                        .child("PROJECT NAME (Type anywhere on keyboard to edit)"),
+                                        .child("项目名称（直接键盘输入即可修改）"),
                                 )
                                 .child(
                                     div()
@@ -512,7 +512,7 @@ where
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme::TEXT_MUTED))
-                                .child("LOCATION"),
+                                .child("保存位置"),
                         )
                         .child({
                             let cb_browse = on_action.clone();
@@ -556,7 +556,7 @@ where
                                         .text_color(rgb(theme::TEXT_PRIMARY))
                                         .cursor_pointer()
                                         .on_click(move |_, _, _| cb_browse(HubAction::BrowseLocation))
-                                        .child("Browse..."),
+                                        .child("浏览..."),
                                 )
                         }),
                 ),
@@ -577,7 +577,7 @@ where
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child("MANIFEST PREVIEW · project.ron"),
+                        .child("项目清单预览 · project.ron"),
                 )
                 .child(
                     div()
@@ -621,7 +621,7 @@ where
                         .font_family(theme::MONO_FONT)
                         .text_size(px(10.0))
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child("Pure Rust Native · DX12 Zero-Copy Viewport"),
+                        .child("纯 Rust 原生 · DX12 零拷贝视口"),
                 )
                 .child(
                     div()
@@ -638,7 +638,7 @@ where
                         .text_color(rgb(0xFFFFFF))
                         .cursor_pointer()
                         .on_click(move |_, _, _| cb_create(HubAction::CreateProject))
-                        .child("Create Project →"),
+                        .child("创建项目 →"),
                 )
         });
 

@@ -30,16 +30,16 @@ impl ProjectTemplate {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Empty3D => "Empty 3D",
-            Self::StarterDemo => "Starter Demo",
-            Self::PhysicsPlayground => "Physics Playground",
+            Self::Empty3D => "空 3D 场景",
+            Self::StarterDemo => "示例场景",
+            Self::PhysicsPlayground => "物理演练场",
         }
     }
 
     pub fn badge(self) -> &'static str {
         match self {
-            Self::Empty3D => "0 DEMO CUBES",
-            Self::StarterDemo => "LIT SCENE",
+            Self::Empty3D => "0 演示方块",
+            Self::StarterDemo => "光照场景",
             Self::PhysicsPlayground => "RAPIER3D",
         }
     }
@@ -47,13 +47,13 @@ impl ProjectTemplate {
     pub fn description(self) -> &'static str {
         match self {
             Self::Empty3D => {
-                "Clean lit sky, directional sun, and y=0 ground grid with zero demo cubes."
+                "纯净光照天空、方向太阳光与 y=0 参考地网，默认不含任何演示方块。"
             }
             Self::StarterDemo => {
-                "Lit 3D starter scene with Hero Cube, Orbit Orb, Directional Sun, and ground grid."
+                "内置光照 3D 示例场景，包含测试方块、轨道球体、方向光与参考地网。"
             }
             Self::PhysicsPlayground => {
-                "Three dynamic rigid-body cubes over a lit floor ready for Play-in-Editor physics."
+                "三个动态刚体方块与光照地面，进入播放态即可实时体验 Rapier3D 物理。"
             }
         }
     }

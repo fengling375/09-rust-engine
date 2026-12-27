@@ -92,7 +92,7 @@ pub fn render_bottom_area(
                         .text_size(px(11.0))
                         .line_height(px(16.0))
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child("[console] waiting for engine_host logs..."),
+                        .child("[输出日志] 正在等待 engine_host 日志…"),
                 );
             } else {
                 for line in snap.scene.recent_logs.iter().rev() {
@@ -178,12 +178,12 @@ pub fn render_bottom_area(
                         .flex_1()
                         .flex()
                         .flex_col()
-                        .child(stat("Editor FPS", format!("{editor_fps:.1} ({frames_drawn}f)")))
-                        .child(stat("Engine FPS", format!("{:.1} (avg {:.2} / p95 {:.2} ms)", t.fps, t.avg_frame_ms, t.p95_frame_ms)))
-                        .child(stat("Sim / Render", format!("{:.2} / {:.2} ms (p99 {:.2})", t.sim_ms, t.render_ms, t.p99_frame_ms)))
-                        .child(stat("Shared Surface", res_text))
-                        .child(stat("Frame / Fence", seq_text))
-                        .child(stat("Resize Syncs", format!("{resize_events}"))),
+                        .child(stat("编辑器帧率", format!("{editor_fps:.1} ({frames_drawn}帧)")))
+                        .child(stat("引擎帧率", format!("{:.1} (均值 {:.2} / P95 {:.2} ms)", t.fps, t.avg_frame_ms, t.p95_frame_ms)))
+                        .child(stat("仿真 / 渲染", format!("{:.2} / {:.2} ms (P99 {:.2})", t.sim_ms, t.render_ms, t.p99_frame_ms)))
+                        .child(stat("共享表面", res_text))
+                        .child(stat("帧序 / 围栏", seq_text))
+                        .child(stat("缩放同步", format!("{resize_events}"))),
                 )
                 .child(
                     div()
@@ -191,24 +191,24 @@ pub fn render_bottom_area(
                         .flex()
                         .flex_col()
                         .child(stat(
-                            "VRAM Pool",
+                            "显存池",
                             format!(
-                                "{} MB (creates={})",
+                                "{} MB (创建={})",
                                 t.vram_pool_bytes / (1024 * 1024),
                                 t.vram_creation_count
                             ),
                         ))
-                        .child(stat("DX12 Val Errs", format!("{}", t.dx12_validation_errors)))
+                        .child(stat("DX12 验证错误", format!("{}", t.dx12_validation_errors)))
                         .child(stat(
-                            "Entities / Thr",
+                            "实体 / 线程",
                             format!("{} / {}", t.entity_count, t.worker_threads),
                         ))
                         .child(stat(
-                            "LMB Clicks",
-                            format!("ui={local_clicks} / eng={}", t.left_clicks_received),
+                            "左键点击",
+                            format!("界面={local_clicks} / 引擎={}", t.left_clicks_received),
                         ))
                         .child(stat(
-                            "Camera / Keys",
+                            "相机 / 按键",
                             format!(
                                 "({:.1},{:.1},{:.1}) [{keys}]",
                                 t.camera_pos[0], t.camera_pos[1], t.camera_pos[2]
@@ -294,8 +294,8 @@ pub fn render_bottom_area(
                     "plug_reload_logic",
                     "plugin_logic.dll",
                     "L2 HOT",
-                    format!("reloads={} (Full-Swap RON)", t.logic_reloads),
-                    "Reload",
+                    format!("重载次数={} (RON 反射热迁移)", t.logic_reloads),
+                    "重载",
                     EditorRequest::ReloadPlugin {
                         plugin: "plugin_logic".into(),
                     },
@@ -304,8 +304,8 @@ pub fn render_bottom_area(
                     "plug_reload_render",
                     "plugin_render.dll",
                     "L1 HOT",
-                    format!("shader={shader} reloads={}", t.render_reloads),
-                    "Reload",
+                    format!("着色器={shader} 重载={}", t.render_reloads),
+                    "重载",
                     EditorRequest::ReloadPlugin {
                         plugin: "plugin_render".into(),
                     },
@@ -314,8 +314,8 @@ pub fn render_bottom_area(
                     "plug_toggle_audio",
                     "plugin_mock_audio.dll",
                     "L1 OPT",
-                    "optional audio worker".to_string(),
-                    "Toggle",
+                    "可选模拟音频工作线程".to_string(),
+                    "开关",
                     EditorRequest::TogglePlugin {
                         plugin: "plugin_mock_audio".into(),
                     },
@@ -341,7 +341,7 @@ pub fn render_bottom_area(
                         .font_family(theme::MONO_FONT)
                         .text_size(px(11.0))
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child("[assets] no .glb / .ktx2 / .hdr / .ron files found in assets/ or scenes/"),
+                        .child("[内容浏览器] 在 assets/ 或 scenes/ 下未找到 .glb / .ktx2 / .hdr / .ron 资产"),
                 );
             } else {
                 for (idx, asset) in assets.into_iter().enumerate() {
@@ -417,7 +417,7 @@ pub fn render_bottom_area(
                                     .on_click(move |_, _, _| {
                                         let _ = tx_a.send(req.clone());
                                     })
-                                    .child("Load"),
+                                    .child("加载"),
                             ),
                     );
                 }
@@ -428,12 +428,12 @@ pub fn render_bottom_area(
 
     let (conn_label, conn_color) = if snap.connected {
         if ms_since_update > 400 {
-            ("PAUSED?", theme::STATUS_WARN)
+            ("已暂停?", theme::STATUS_WARN)
         } else {
-            ("CONNECTED", theme::STATUS_OK)
+            ("已连接", theme::STATUS_OK)
         }
     } else {
-        ("RECONNECTING", theme::STATUS_ERR)
+        ("重连中", theme::STATUS_ERR)
     };
     let pid_text = frame
         .map(|f| format!("PID {}", f.pid))
@@ -461,10 +461,10 @@ pub fn render_bottom_area(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .child(tab_btn("bot_tab_assets", "Content Browser", BottomTab::Assets))
-                .child(tab_btn("bot_tab_console", "Output Log", BottomTab::Console))
-                .child(tab_btn("bot_tab_profiler", "Profiler", BottomTab::Profiler))
-                .child(tab_btn("bot_tab_plugins", "Plugins", BottomTab::Plugins)),
+                .child(tab_btn("bot_tab_assets", "内容浏览器", BottomTab::Assets))
+                .child(tab_btn("bot_tab_console", "输出日志", BottomTab::Console))
+                .child(tab_btn("bot_tab_profiler", "性能分析", BottomTab::Profiler))
+                .child(tab_btn("bot_tab_plugins", "插件管理", BottomTab::Plugins)),
         )
         .child(tab_content);
 
@@ -506,13 +506,13 @@ pub fn render_bottom_area(
                 .child(
                     div()
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child(format!("{} entities", t.entity_count)),
+                        .child(format!("{} 实体", t.entity_count)),
                 )
                 .child(
                     div()
                         .text_color(rgb(theme::TEXT_MUTED))
                         .child(format!(
-                            "{vram_mb} MB VRAM (creates={})",
+                            "{vram_mb} MB 显存 (创建={})",
                             t.vram_creation_count
                         )),
                 )
@@ -526,7 +526,7 @@ pub fn render_bottom_area(
             div()
                 .text_color(rgb(theme::TEXT_DIM))
                 .whitespace_nowrap()
-                .child("09-rust-engine v0.7.0 • GPUI 0.3.0 • DX12 Zero-Copy"),
+                .child("09-rust-engine v0.7.0 • GPUI 0.3.0 • DX12 零拷贝"),
         );
 
     div()
@@ -591,7 +591,7 @@ fn render_frame_sparkline(samples: &[f32]) -> AnyElement {
             div()
                 .text_size(px(10.0))
                 .text_color(rgb(theme::TEXT_DIM))
-                .child("waiting for frame samples..."),
+                .child("等待帧耗时采样…"),
         );
     } else {
         for (h, col) in bars {
@@ -621,14 +621,14 @@ fn render_frame_sparkline(samples: &[f32]) -> AnyElement {
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("FRAME TIME (48f)"),
+                        .child("帧耗时 (48帧)"),
                 )
                 .child(
                     div()
                         .font_family(theme::MONO_FONT)
                         .text_size(px(10.0))
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child(format!("peak {peak:.1} ms")),
+                        .child(format!("峰值 {peak:.1} ms")),
                 ),
         )
         .child(graph)

@@ -322,6 +322,7 @@ pub struct RenderResources {
     pub skybox_pipeline: wgpu::RenderPipeline,
     pub grid_pipeline: wgpu::RenderPipeline,
     pub gizmo_pipeline: wgpu::RenderPipeline,
+    pub debug_line_pipeline: wgpu::RenderPipeline,
     pub bloom_prefilter_pipeline: wgpu::RenderPipeline,
     pub bloom_downsample_pipeline: wgpu::RenderPipeline,
     pub bloom_upsample_pipeline: wgpu::RenderPipeline,
@@ -663,8 +664,8 @@ impl RenderResources {
                 resource: gizmo_uniform_buffer.as_entire_binding(),
             }],
         });
-        let gizmo_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("pbr_gizmo_pipeline"),
+        let debug_line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("pbr_debug_line_pipeline"),
             layout: Some(&grid_pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &grid_shader,
@@ -694,7 +695,49 @@ impl RenderResources {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: RENDER_DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Solid 3D Transform Gizmo pipeline (TriangleList + self-depth sorting on a cleared depth buffer
+        // so the gizmo renders cleanly on top of the scene while properly occluding its own cones/shafts).
+        let gizmo_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("pbr_gizmo_solid_pipeline"),
+            layout: Some(&grid_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &grid_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(CubeVertex::layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &grid_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: RENDER_DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -920,6 +963,7 @@ impl RenderResources {
             skybox_pipeline,
             grid_pipeline,
             gizmo_pipeline,
+            debug_line_pipeline,
             bloom_prefilter_pipeline,
             bloom_downsample_pipeline,
             bloom_upsample_pipeline,
@@ -1645,7 +1689,9 @@ fn build_debug_overlay_lines(scene: &ExtractedScene) -> Vec<CubeVertex> {
             scene.selected_box_rotation_rad[0],
             scene.selected_box_rotation_rad[2],
         );
-        let he = scene.selected_box_scale.abs().max(Vec3::splat(0.05)) * 0.54;
+        // Built-in cube mesh spans [-1, +1] (half-extent = 1.0); use 1.03 so the
+        // selection OBB hugs the exterior cleanly instead of intersecting the gizmo.
+        let he = scene.selected_box_scale.abs().max(Vec3::splat(0.05)) * 1.03;
         let corners = [
             Vec3::new(-he.x, -he.y, -he.z),
             Vec3::new(he.x, -he.y, -he.z),
@@ -1941,10 +1987,10 @@ pub fn execute_render_pass(
         &pt.fxaa_bg,
     );
 
-    // Pass 7: Crisp SDR Editor Overlay (selected OBB / light markers / 3D Transform Gizmo).
-    if prepared.debug_line_vertex_count > 0 || prepared.gizmo_visible {
+    // Pass 10a: Crisp SDR Editor Debug Wireframe Overlay (depth-tested against scene).
+    if prepared.debug_line_vertex_count > 0 {
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("plugin_render_editor_overlay_pass"),
+            label: Some("plugin_render_debug_wireframe_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: ctx.color_view,
                 depth_slice: None,
@@ -1966,18 +2012,42 @@ pub fn execute_render_pass(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if prepared.debug_line_vertex_count > 0 {
-            pass.set_pipeline(&resources.gizmo_pipeline);
-            pass.set_bind_group(0, &resources.debug_line_bind_group, &[]);
-            pass.set_vertex_buffer(0, resources.debug_line_vb.slice(..));
-            pass.draw(0..prepared.debug_line_vertex_count, 0..1);
-        }
-        if prepared.gizmo_visible {
-            pass.set_pipeline(&resources.gizmo_pipeline);
-            pass.set_bind_group(0, &resources.gizmo_bind_group, &[]);
-            pass.set_vertex_buffer(0, pool.gizmo_vertex_buffer().slice(..));
-            pass.draw(0..pool.gizmo_vertex_count(), 0..1);
-        }
+        pass.set_pipeline(&resources.debug_line_pipeline);
+        pass.set_bind_group(0, &resources.debug_line_bind_group, &[]);
+        pass.set_vertex_buffer(0, resources.debug_line_vb.slice(..));
+        pass.draw(0..prepared.debug_line_vertex_count, 0..1);
+    }
+
+    // Pass 10b: Solid 3D Transform Gizmo (clears depth so gizmo always draws on top of scene
+    // while depth-sorting its own cylinders, cones, and center pivot accurately).
+    if prepared.gizmo_visible {
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("plugin_render_gizmo_solid_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: ctx.color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: ctx.depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&resources.gizmo_pipeline);
+        pass.set_bind_group(0, &resources.gizmo_bind_group, &[]);
+        pass.set_vertex_buffer(0, pool.gizmo_vertex_buffer().slice(..));
+        pass.draw(0..pool.gizmo_vertex_count(), 0..1);
     }
 }
 

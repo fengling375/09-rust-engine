@@ -27,8 +27,8 @@ use gizmo::{
 use gpui::{
     App, AppContext, Bounds, Context, ExternalSharedTexture, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render, ScrollDelta,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, WindowBounds,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathBuilder, Pixels, Point, Render,
+    ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, WindowBounds,
     WindowOptions, canvas, div, px, rgb, rgba, size, surface,
 };
 use ipc_client::IpcClient;
@@ -57,10 +57,10 @@ enum GizmoTool {
 impl GizmoTool {
     fn label(self) -> &'static str {
         match self {
-            Self::Select => "Select",
-            Self::Move => "Move",
-            Self::Rotate => "Rotate",
-            Self::Scale => "Scale",
+            Self::Select => "选择",
+            Self::Move => "移动",
+            Self::Rotate => "旋转",
+            Self::Scale => "缩放",
         }
     }
 }
@@ -261,7 +261,7 @@ impl EditorViewportApp {
             pending_hub_actions: Rc::new(RefCell::new(Vec::new())),
             active_project,
             show_place_actors: true,
-            camera_preset: "Perspective",
+            camera_preset: "perspective",
             viewport_bounds: Rc::new(Cell::new(Bounds::default())),
             last_sent_size: (0, 0),
             resize_events: 0,
@@ -1077,7 +1077,7 @@ impl Render for EditorViewportApp {
             .active_project
             .as_ref()
             .map(|p| format!("{} — {}", p.name, p.display_scene_rel()))
-            .unwrap_or_else(|| "Unsaved Session — Empty 3D".to_string());
+            .unwrap_or_else(|| "未保存会话 — 空 3D".to_string());
 
         // Top Menu Bar (aligned with 02_level_editor)
         let menu_item = |label: &'static str| {
@@ -1129,12 +1129,12 @@ impl Render for EditorViewportApp {
                             .mr(px(4.0))
                             .child("09"),
                     )
-                    .child(menu_item("File"))
-                    .child(menu_item("Edit"))
-                    .child(menu_item("Create"))
-                    .child(menu_item("Window"))
-                    .child(menu_item("Build"))
-                    .child(menu_item("Help")),
+                    .child(menu_item("文件"))
+                    .child(menu_item("编辑"))
+                    .child(menu_item("创建"))
+                    .child(menu_item("窗口"))
+                    .child(menu_item("构建"))
+                    .child(menu_item("帮助")),
             )
             .child(
                 div()
@@ -1165,7 +1165,7 @@ impl Render for EditorViewportApp {
                         this.hub.recent = project_manifest::RecentProjectsStore::load();
                         this.mode = AppMode::ProjectHub;
                     }))
-                    .child("← Project Hub"),
+                    .child("← 项目中心"),
             );
 
         // Main Toolbar (aligned with 02_level_editor)
@@ -1185,20 +1185,20 @@ impl Render for EditorViewportApp {
             .whitespace_nowrap()
             .font_family(theme::UI_FONT)
             .child(
-                action_btn("btn_save_scene", "Save", false).on_click(cx.listener(|this, _, _, _| {
+                action_btn("btn_save_scene", "保存", false).on_click(cx.listener(|this, _, _, _| {
                     let path = this.current_scene_save_path();
                     this.ipc.send(EditorRequest::SaveScene { path });
                 })),
             )
             .child(
-                action_btn("btn_undo", "Undo", self.undo_stack.can_undo()).on_click(cx.listener(
+                action_btn("btn_undo", "撤销", self.undo_stack.can_undo()).on_click(cx.listener(
                     |this, _, _, _| {
                         this.perform_undo();
                     },
                 )),
             )
             .child(
-                action_btn("btn_redo", "Redo", self.undo_stack.can_redo()).on_click(cx.listener(
+                action_btn("btn_redo", "重做", self.undo_stack.can_redo()).on_click(cx.listener(
                     |this, _, _, _| {
                         this.perform_redo();
                     },
@@ -1206,14 +1206,14 @@ impl Render for EditorViewportApp {
             )
             .child(divider())
             .child(
-                action_btn("btn_toggle_place", "Place Actors", self.show_place_actors).on_click(
+                action_btn("btn_toggle_place", "放置对象", self.show_place_actors).on_click(
                     cx.listener(|this, _, _, _| {
                         this.show_place_actors = !this.show_place_actors;
                     }),
                 ),
             )
             .child(
-                action_btn("btn_spawn_cube", "+ Cube", false).on_click(cx.listener(|this, _, _, _| {
+                action_btn("btn_spawn_cube", "+ 立方体", false).on_click(cx.listener(|this, _, _, _| {
                     this.spawn_counter += 1;
                     let n = this.spawn_counter;
                     this.ipc.send(EditorRequest::SpawnEntity {
@@ -1228,7 +1228,7 @@ impl Render for EditorViewportApp {
             .child(
                 action_btn(
                     "btn_play_mode",
-                    if is_playing { "■ Stop" } else { "▶ Play" },
+                    if is_playing { "■ 停止" } else { "▶ 播放" },
                     is_playing,
                 )
                 .on_click(cx.listener(|this, _, _, _| {
@@ -1239,21 +1239,21 @@ impl Render for EditorViewportApp {
                 })),
             )
             .child(
-                action_btn("btn_play_pause", if paused { "Resume" } else { "Pause" }, paused)
+                action_btn("btn_play_pause", if paused { "继续" } else { "暂停" }, paused)
                     .on_click(cx.listener(|this, _, _, _| {
                         let next = !this.ipc.snapshot().telemetry.paused;
                         this.ipc.send(EditorRequest::SetPaused { paused: next });
                     })),
             )
             .child(
-                action_btn("btn_step", "Step", false).on_click(cx.listener(|this, _, _, _| {
+                action_btn("btn_step", "单步", false).on_click(cx.listener(|this, _, _, _| {
                     this.ipc.send(EditorRequest::StepSingleFrame);
                 })),
             )
             .child(div().flex_1())
             // Right Engine / Hot-Reload Controls
             .child(
-                action_btn("btn_reload_logic", "Reload Logic", false).on_click(cx.listener(
+                action_btn("btn_reload_logic", "重载逻辑", false).on_click(cx.listener(
                     |this, _, _, _| {
                         this.ipc.send(EditorRequest::ReloadPlugin {
                             plugin: "plugin_logic".into(),
@@ -1262,7 +1262,7 @@ impl Render for EditorViewportApp {
                 )),
             )
             .child(
-                action_btn("btn_reload_render", "Reload Render", false).on_click(cx.listener(
+                action_btn("btn_reload_render", "重载渲染", false).on_click(cx.listener(
                     |this, _, _, _| {
                         this.ipc.send(EditorRequest::ReloadPlugin {
                             plugin: "plugin_render".into(),
@@ -1298,9 +1298,9 @@ impl Render for EditorViewportApp {
                             .text_size(px(10.0))
                             .text_color(rgb(theme::TEXT_MUTED))
                             .child(if snap.connected {
-                                "Hot-Reload Ready"
+                                "热重载就绪"
                             } else {
-                                "Connecting..."
+                                "正在连接…"
                             }),
                     ),
             );
@@ -1338,13 +1338,13 @@ impl Render for EditorViewportApp {
                     .justify_center()
                     .text_size(px(12.0))
                     .text_color(rgb(theme::TEXT_DIM))
-                    .child("Waiting for engine_host --render DXGI Shared Surface..."),
+                    .child("正在等待 engine_host --render 的 DXGI 共享表面…"),
             );
         }
 
         // Viewport Top-Left Floating Bar: Camera Presets + Lit + Grid
         let preset_btn = |id: &'static str, label: &'static str, preset_key: &'static str| {
-            let active = self.camera_preset == label;
+            let active = self.camera_preset == preset_key;
             div()
                 .id(id)
                 .h(px(20.0))
@@ -1363,7 +1363,7 @@ impl Render for EditorViewportApp {
                 .text_color(rgb(if active { 0xFFFFFF } else { theme::TEXT_MUTED }))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, _| {
-                    this.camera_preset = label;
+                    this.camera_preset = preset_key;
                     this.ipc.send(EditorRequest::SetCameraPreset {
                         preset: preset_key.to_string(),
                     });
@@ -1384,10 +1384,10 @@ impl Render for EditorViewportApp {
                 .bg(rgba(0x141518cc))
                 .border_1()
                 .border_color(rgb(theme::BORDER_HAIRLINE))
-                .child(preset_btn("vp_cam_persp", "Perspective", "perspective"))
-                .child(preset_btn("vp_cam_top", "Top", "top"))
-                .child(preset_btn("vp_cam_front", "Front", "front"))
-                .child(preset_btn("vp_cam_right", "Right", "right"))
+                .child(preset_btn("vp_cam_persp", "透视", "perspective"))
+                .child(preset_btn("vp_cam_top", "顶视图", "top"))
+                .child(preset_btn("vp_cam_front", "前视图", "front"))
+                .child(preset_btn("vp_cam_right", "右视图", "right"))
                 .child(
                     div()
                         .h(px(20.0))
@@ -1399,7 +1399,7 @@ impl Render for EditorViewportApp {
                         .font_family(theme::MONO_FONT)
                         .text_size(px(10.0))
                         .text_color(rgb(theme::STATUS_OK))
-                        .child("Lit"),
+                        .child("光照"),
                 )
                 .child(
                     div()
@@ -1424,7 +1424,7 @@ impl Render for EditorViewportApp {
                                 enabled: this.debug_overlay,
                             });
                         }))
-                        .child("Grid"),
+                        .child("网格"),
                 ),
         );
 
@@ -1483,7 +1483,7 @@ impl Render for EditorViewportApp {
                         .font_family(theme::MONO_FONT)
                         .text_size(px(10.0))
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("World"),
+                        .child("世界"),
                 )
                 .child(
                     div()
@@ -1502,34 +1502,84 @@ impl Render for EditorViewportApp {
                         .on_click(cx.listener(|this, _, _, _| {
                             this.ipc.send(EditorRequest::FocusSelected);
                         }))
-                        .child("F Focus"),
+                        .child("聚焦 (F)"),
                 ),
         );
 
         // Live Corner XYZ Orientation Gizmo (projected dynamically from camera yaw/pitch)
-        let mut triad_axes =
+        // `orientation_gizmo_axes` already returns axes sorted back-to-front (largest depth_z first).
+        let triad_axes =
             orientation_gizmo_axes(snap.telemetry.camera_yaw, snap.telemetry.camera_pitch);
-        // Painter's order: draw back-most depth first, front-most last.
-        triad_axes.sort_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal));
+        let triad_stems_canvas = canvas(
+            |_bounds, _window, _cx| (),
+            move |bounds, _state, window, _cx| {
+                let cx = bounds.origin.x + px(38.0);
+                let cy = bounds.origin.y + px(38.0);
+                let center = Point { x: cx, y: cy };
+                // Faint opposite-direction negative stubs for immediate 3D perspective depth
+                for (axis, sx, sy, _depth) in triad_axes {
+                    let neg_col = match axis {
+                        GizmoAxis::X => rgba(0xD9534F55),
+                        GizmoAxis::Y => rgba(0x5CB85C55),
+                        GizmoAxis::Z => rgba(0x4A88C755),
+                        GizmoAxis::None => continue,
+                    };
+                    let mut pb = PathBuilder::stroke(px(1.5));
+                    pb.move_to(center);
+                    pb.line_to(Point {
+                        x: cx - px(sx * 14.0),
+                        y: cy - px(sy * 14.0),
+                    });
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, neg_col);
+                    }
+                }
+                // Crisp solid positive-axis stems drawn back-to-front
+                for (axis, sx, sy, _depth) in triad_axes {
+                    let col = match axis {
+                        GizmoAxis::X => rgb(theme::AXIS_X),
+                        GizmoAxis::Y => rgb(theme::AXIS_Y),
+                        GizmoAxis::Z => rgb(theme::AXIS_Z),
+                        GizmoAxis::None => continue,
+                    };
+                    let mut pb = PathBuilder::stroke(px(2.4));
+                    pb.move_to(center);
+                    pb.line_to(Point {
+                        x: cx + px(sx * 24.0),
+                        y: cy + px(sy * 24.0),
+                    });
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, col);
+                    }
+                }
+            },
+        )
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .w(px(76.0))
+        .h(px(76.0));
+
         let mut triad_box = div()
             .absolute()
             .top(px(40.0))
-            .right(px(8.0))
-            .w(px(62.0))
-            .h(px(62.0))
-            .rounded(px(31.0))
-            .bg(rgba(0x141518cc))
+            .right(px(10.0))
+            .w(px(76.0))
+            .h(px(76.0))
+            .rounded(px(38.0))
+            .bg(rgba(0x141518d8))
             .border_1()
             .border_color(rgb(theme::BORDER_HAIRLINE))
+            .child(triad_stems_canvas)
             .child(
                 div()
                     .absolute()
-                    .left(px(29.0))
-                    .top(px(29.0))
-                    .w(px(4.0))
-                    .h(px(4.0))
-                    .rounded(px(2.0))
-                    .bg(rgb(theme::TEXT_DIM)),
+                    .left(px(35.0))
+                    .top(px(35.0))
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded(px(3.0))
+                    .bg(rgb(theme::TEXT_PRIMARY)),
             );
         for (axis, sx, sy, _depth) in triad_axes {
             let (lbl, col) = match axis {
@@ -1538,8 +1588,8 @@ impl Render for EditorViewportApp {
                 GizmoAxis::Z => ("Z", theme::AXIS_Z),
                 GizmoAxis::None => continue,
             };
-            let cx_px = 31.0 + sx * 21.0 - 8.0;
-            let cy_px = 31.0 + sy * 21.0 - 8.0;
+            let cx_px = 38.0 + sx * 24.0 - 8.0;
+            let cy_px = 38.0 + sy * 24.0 - 8.0;
             triad_box = triad_box.child(
                 div()
                     .absolute()
@@ -1574,7 +1624,7 @@ impl Render for EditorViewportApp {
         };
         let status_label = if self.gizmo_drag.dragging {
             format!(
-                "{:.0} FPS ({frame_ms:.1} ms) • {vp_dims} • {} [Axis {}]",
+                "{:.0} FPS ({frame_ms:.1} ms) • {vp_dims} • {} [轴 {}]",
                 self.smoothed_fps,
                 self.active_tool.label(),
                 self.gizmo_drag.active_axis.label()

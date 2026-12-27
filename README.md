@@ -1,5 +1,7 @@
 # 09-rust-engine
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MIT%20%2B%20NO%20CLAUDE%20(MITNC--1.0)-d9534f.svg)](LICENSE)
+
 > **🚧 状态：积极研发中（Active Development / WIP）**  
 > 本仓库目前处于持续迭代阶段，架构与 API 仍在演进中。当前已公开的代码均通过 Windows x64 真机 DX12 验证层与自动化回归测试。
 
@@ -26,9 +28,9 @@
 | **1080p 零拷贝视口帧率** | **200.0 FPS** | DX12 → DX11 零 CPU 回读，30s 连续缩放 254 次重建 0 黑帧 |
 | **渲染插件热重载** | **41.66 ms** | Host `SlotMap` 持久显存池 `creation_count = 1`，后处理与纹理零丢失 |
 | **游戏逻辑热重载** | **1.17 s ~ 1.46 s** | 16 线程 10,000 实体并行更新，27 次连续真实重编重载 0 崩溃 |
-| **静态单体发布包体积** | **8.31 MiB** | `8,718,336 B`，`--features static-plugins` Thin-LTO，`dumpbin` 验证 0 外部 DLL 依赖 |
+| **静态单体发布包体积** | **8.32 MB** | `--features static-plugins` Thin-LTO，`dumpbin` 验证 0 外部 DLL 依赖 |
 | **DX12 验证层错误** | **0** | 全程开启 `D3D12SDKLayers.dll` 校验 |
-| **测试与编译质量** | **47 / 47 通过 · 0 warnings** | 全工作区（33）+ 独立编辑器（14）+ 静态 Release 均零警告 |
+| **测试与编译质量** | **48 / 48 通过 · 0 warnings** | 全工作区（33）+ 独立编辑器（15）+ Phase 8–9 契约测试（13）+ 静态 Release 均零警告 |
 
 ---
 
@@ -74,6 +76,7 @@ flowchart LR
   - `editor/src/`：四区 DCC 工作站界面（Outliner、Inspector、Assets 浏览器、Profiler 48 帧柱状图、Gizmo 交互、128 步 Undo/Redo）
 - **文档与自动化验收**：
   - `docs/DESIGN.md` & `docs/design/`：工作站设计规范与真机截图
+  - `docs/architecture/`：Phase 8A–9B 冻结工程规格与独立可编译 Rust 2024 API 契约（资产热重载、多选布局、音频总线、跨平台零拷贝、BRP→MCP 闭环）
   - `docs/ai-context/` & `docs/research/`：已归档架构决策（ADR-001 ~ ADR-006）与早期热重载实测笔记
   - `docs/review/`：**人工审核中心** — 把待验收截图与设计稿并排展示，直接勾选通过/需修改并写意见；结果保存在本地 `review-results.json`，不提交 Git（用法见 [`docs/review/README.md`](docs/review/README.md)）
   - `scripts/verify_*.ps1`：覆盖 PoC-A、PoC-B 及 Phase 3B ~ Phase 7D 的端到端自动化验收脚本
@@ -121,5 +124,17 @@ pwsh -NoProfile -File .\scripts\verify_phase3c_static.ps1
 - [x] **Phase 4A–4F**：多实体动态实例化、视口射线拾取、8 盏动态点光源、资产浏览器、天空盒 IBL、父子层级、PIE 快照回滚、`.prefab.ron` 预制体、120 帧 Profiler
 - [x] **Phase 5A–5C**：10-Pass 离屏 `Rgba16Float` HDR 后处理管线（3 级 Bloom 金字塔 + FXAA 3.11）、3 级联 CSM 方向光阴影、Radiance `.hdr` 环境贴图与 IBL
 - [x] **Phase 6A–6C**：glTF 2.0 骨骼蒙皮与 GPU LBS 动画状态机、Rapier3D 多碰撞体/层级掩码/传感器/射线检测、纯 Rust Win32 GUI 自解压安装包（`v0.6.0`）
-- [ ] **Phase 7（`v0.7.0` 进行中）**：Project Hub 启动项目流（`Empty 3D` 默认 0 演示方块 + 光照天空与网格）、UE5 风格 Level Editor 布局、X/Y/Z 三轴 Gizmo 投影对齐（代码/单测/Release 构建、受保护的 GUI 重拍与本地提交已完成；请在[审核中心](docs/review/index.html)对照 Stitch 图逐张勾选并给整批结论，签收后再手动打包）
-- [ ] **Phase 8A（下一站）**：资产目录文件监听与自动热重载（`.glb` / `.ktx2` / `.hdr` / `.wgsl`）
+- [x] **Phase 7（`v0.7.0` 已完成）**：Project Hub 启动项目流（`Empty 3D` 默认 0 演示方块 + 光照天空与网格）、全中文 UE5 风格 Level Editor 布局、实体 3D 三轴 Gizmo（8 边圆柱 + 12 边圆锥，清深度自遮挡）、`1.03x` 外包选择线框与右上角带连线 XYZ 方位球（48/48 单测、静态 Release 与多模态视觉 QA 3/3 PASS）
+- [ ] **Phase 8A（进行中 · 规格与 API 契约已冻结）**：资产目录文件监听与自动热重载（`.glb` / `.ktx2` / `.hdr` / `.wgsl`，详见 [`docs/architecture/PHASE8A_ASSET_WATCHER_HOTRELOAD.md`](docs/architecture/PHASE8A_ASSET_WATCHER_HOTRELOAD.md)）
+- [ ] **Phase 8B–8D（规划中）**：编辑器多选与布局持久化、外部 WAV/OGG 音频总线、**引擎原生 CLI 工具链**、**编辑器/引擎多语言（i18n，中/英切换）**
+- [ ] **Phase 9（规划中）**：**引擎原生 MCP Server（BRP → MCP 闭环）** 与跨平台零拷贝视口（macOS `IOSurface` / Linux `DMA-BUF`）
+
+---
+
+## 许可证（License）
+
+本项目原创源码、着色器、脚本与文档采用 **[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）：
+
+- 除协议第 2 条定义的受限主体（Anthropic, PBC 及其关联实体、爬虫与 Claude 系列模型）外，其余个人与商业主体均可享有标准 MIT 级别的免费使用、修改、分发与商用权限；同时明确依据欧盟 DSM 指令第 4(3) 条对受限主体保留全部文本与数据挖掘（TDM）权利。
+- **说明**：因包含针对特定主体的排除条款，MITNC-1.0 属于 **Source-Available（源码可用）** 协议，而非 OSI 认证的标准开源协议。
+- 仓库内包含的第三方补丁目录（如 `editor/patches/gpui` 与 `editor/patches/gpui_renderer_d3d11`，Apache-2.0，Zed Industries）及其他 Cargo 依赖继续遵循各自上游原始许可证，详见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**。

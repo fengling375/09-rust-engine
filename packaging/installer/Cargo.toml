@@ -2,6 +2,7 @@
 name = "engine_installer"
 version = "0.7.0"
 edition = "2024"
+license-file = "../../LICENSE"
 
 [workspace]
 

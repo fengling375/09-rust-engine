@@ -2,6 +2,7 @@
 name = "engine_sdk"
 version.workspace = true
 edition.workspace = true
+license-file.workspace = true
 
 [lib]
 crate-type = ["dylib", "rlib"]

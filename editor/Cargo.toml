@@ -2,6 +2,7 @@
 name = "editor_gpui"
 version = "0.7.0"
 edition = "2024"
+license-file = "../LICENSE"
 
 [workspace]
 # Standalone workspace for the decoupled editor_gpui OS process (ADR-001).

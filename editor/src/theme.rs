@@ -18,5 +18,5 @@ pub const STATUS_OK: u32 = 0x4CAF7D;
 pub const STATUS_WARN: u32 = 0xE6A23C;
 pub const STATUS_ERR: u32 = 0xE06C75;
 
-pub const UI_FONT: &str = "Inter";
+pub const UI_FONT: &str = "Microsoft YaHei UI";
 pub const MONO_FONT: &str = "Cascadia Mono";

@@ -234,7 +234,7 @@ pub fn render_outliner_panel(
                 .py(px(8.0))
                 .text_size(px(11.0))
                 .text_color(rgb(theme::TEXT_DIM))
-                .child("No entities synced yet"),
+                .child("当前场景暂无实体，可从左侧「放置对象」添加"),
         );
     }
 
@@ -264,7 +264,7 @@ pub fn render_outliner_panel(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_MUTED))
                         .whitespace_nowrap()
-                        .child("WORLD OUTLINER"),
+                        .child("世界大纲"),
                 )
                 .child(
                     div()
@@ -294,7 +294,7 @@ pub fn render_outliner_panel(
                                         });
                                     }
                                 })
-                                .child("Dup")
+                                .child("复制")
                         })
                         .child({
                             let tx_del = tx.clone();
@@ -319,7 +319,7 @@ pub fn render_outliner_panel(
                                         });
                                     }
                                 })
-                                .child("Del")
+                                .child("删除")
                         })
                         .child(
                             div()
@@ -333,7 +333,7 @@ pub fn render_outliner_panel(
                         .text_size(px(9.0))
                         .text_color(rgb(theme::TEXT_MUTED))
                                 .whitespace_nowrap()
-                                .child(format!("World ({total})")),
+                                .child(format!("场景 ({total})")),
                         ),
                 ),
         )
@@ -346,9 +346,9 @@ pub fn render_outliner_panel(
                 .gap(px(4.0))
                 .border_b_1()
                 .border_color(rgb(theme::BORDER_HAIRLINE))
-                .child(tab("out_tab_all", "All", OutlinerFilter::All))
-                .child(tab("out_tab_scene", "Scene", OutlinerFilter::Scene))
-                .child(tab("out_tab_sim", "Sim", OutlinerFilter::Sim)),
+                .child(tab("out_tab_all", "全部", OutlinerFilter::All))
+                .child(tab("out_tab_scene", "场景", OutlinerFilter::Scene))
+                .child(tab("out_tab_sim", "仿真", OutlinerFilter::Sim)),
         )
         .child(rows_col)
         .child(
@@ -364,7 +364,7 @@ pub fn render_outliner_panel(
                 .text_color(rgb(theme::TEXT_DIM))
                 .whitespace_nowrap()
                 .overflow_hidden()
-                .child(format!("+{bg_sim_count} background sim entities")),
+                .child(format!("+{bg_sim_count} 个后台仿真实体")),
         )
         .into_any_element()
 }

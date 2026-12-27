@@ -496,4 +496,25 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn orientation_gizmo_matches_default_camera_and_painter_order() {
+        // Default 3/4 perspective camera: yaw = -0.6435, pitch = -0.35
+        let axes = orientation_gizmo_axes(-0.6435, -0.35);
+        // Sorted back-to-front (largest depth_z first).
+        assert!(axes[0].3 >= axes[1].3 && axes[1].3 >= axes[2].3);
+        let find = |target: GizmoAxis| {
+            axes.iter()
+                .find(|(a, _, _, _)| *a == target)
+                .copied()
+                .expect("axis present")
+        };
+        let (_, x_sx, x_sy, _) = find(GizmoAxis::X);
+        let (_, y_sx, y_sy, _) = find(GizmoAxis::Y);
+        let (_, z_sx, z_sy, _) = find(GizmoAxis::Z);
+        // +X points down-right, +Y points straight up, +Z points down-left.
+        assert!(x_sx > 0.5 && x_sy > 0.1, "+X = ({x_sx}, {x_sy})");
+        assert!(y_sx.abs() < 1e-4 && y_sy < -0.8, "+Y = ({y_sx}, {y_sy})");
+        assert!(z_sx < -0.4 && z_sy > 0.1, "+Z = ({z_sx}, {z_sy})");
+    }
 }
