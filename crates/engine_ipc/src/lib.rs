@@ -84,6 +84,14 @@ pub struct EngineTelemetry {
     pub active_colliders: u32,
     #[serde(default)]
     pub last_raycast_hit: String,
+    #[serde(default)]
+    pub asset_watch_enabled: bool,
+    #[serde(default)]
+    pub watched_asset_count: u64,
+    #[serde(default)]
+    pub asset_reloads: u64,
+    #[serde(default)]
+    pub last_asset_reload_error: String,
 }
 
 fn default_true() -> bool {
@@ -279,6 +287,12 @@ pub enum EditorRequest {
     },
     SetGizmoActiveAxis {
         axis: u32,
+    },
+    SetAssetWatchEnabled {
+        enabled: bool,
+    },
+    ForceReloadAsset {
+        relative_path: String,
     },
 }
 

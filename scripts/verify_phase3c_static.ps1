@@ -85,7 +85,7 @@ Write-Host "[3/4] running engine_host.exe --script (clean PATH, no rustlib) ..."
 $savedPath = $env:PATH
 try {
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$targetRelease"
-    $script = "toggle_physics`ntoggle_spatial_audio`ntick 90`nstatus`nquit`n"
+    $script = "load_template physics_playground`ntoggle_physics`ntoggle_spatial_audio`ntick 90`nstatus`nquit`n"
     $out = $script | & $exePath --script 2>&1
     $exitCode = $LASTEXITCODE
 } finally {

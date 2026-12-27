@@ -324,6 +324,8 @@ pub fn render_bottom_area(
         }
         BottomTab::Assets => {
             let assets = scan_project_assets(Path::new("."));
+            let watch_on = t.asset_watch_enabled;
+            let tx_watch = tx.clone();
             let mut list = div()
                 .id("bottom_assets_scroll")
                 .flex_1()
@@ -333,7 +335,93 @@ pub fn render_bottom_area(
                 .py(px(6.0))
                 .flex()
                 .flex_col()
-                .gap(px(3.0));
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .mb(px(2.0))
+                        .rounded(px(3.0))
+                        .bg(rgb(theme::BG_CANVAS))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_HAIRLINE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .id("btn_asset_watch_toggle")
+                                        .px(px(7.0))
+                                        .h(px(18.0))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(3.0))
+                                        .bg(rgb(if watch_on {
+                                            theme::ACCENT_TINT_BG
+                                        } else {
+                                            theme::BG_INPUT
+                                        }))
+                                        .border_1()
+                                        .border_color(rgb(if watch_on {
+                                            theme::ACCENT_STEEL
+                                        } else {
+                                            theme::BORDER_HAIRLINE
+                                        }))
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(if watch_on {
+                                            theme::ACCENT_STEEL
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        }))
+                                        .cursor_pointer()
+                                        .on_click(move |_, _, _| {
+                                            let _ = tx_watch.send(
+                                                EditorRequest::SetAssetWatchEnabled {
+                                                    enabled: !watch_on,
+                                                },
+                                            );
+                                        })
+                                        .child(if watch_on {
+                                            "自动监听: 开"
+                                        } else {
+                                            "自动监听: 关"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(theme::MONO_FONT)
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(theme::TEXT_MUTED))
+                                        .child(format!(
+                                            "监听 {} 项 · 自动重载 {} 次",
+                                            t.watched_asset_count, t.asset_reloads
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family(theme::MONO_FONT)
+                                .text_size(px(10.0))
+                                .text_color(rgb(if t.last_asset_reload_error.is_empty() {
+                                    theme::STATUS_OK
+                                } else {
+                                    theme::STATUS_ERR
+                                }))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .child(if t.last_asset_reload_error.is_empty() {
+                                    "热重载状态正常".to_string()
+                                } else {
+                                    format!("错误: {}", t.last_asset_reload_error)
+                                }),
+                        ),
+                );
 
             if assets.is_empty() {
                 list = list.child(
@@ -346,8 +434,10 @@ pub fn render_bottom_area(
             } else {
                 for (idx, asset) in assets.into_iter().enumerate() {
                     let tx_a = tx.clone();
+                    let tx_r = tx.clone();
                     let badge = asset.kind.badge();
                     let rel = asset.rel_path.clone();
+                    let rel_reload = rel.clone();
                     let size_kb = (asset.size_bytes as f64) / 1024.0;
                     let req = match asset.kind {
                         AssetKind::SceneRon => EditorRequest::LoadScene { path: rel.clone() },
@@ -401,23 +491,53 @@ pub fn render_bottom_area(
                             )
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("asset_load_{idx}")))
-                                    .px(px(8.0))
-                                    .h(px(18.0))
                                     .flex()
                                     .items_center()
-                                    .rounded(px(3.0))
-                                    .bg(rgb(theme::BG_INPUT))
-                                    .border_1()
-                                    .border_color(rgb(theme::BORDER_HAIRLINE))
-                                    .text_size(px(10.0))
-                                    .text_color(rgb(theme::TEXT_PRIMARY))
-                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
-                                    .cursor_pointer()
-                                    .on_click(move |_, _, _| {
-                                        let _ = tx_a.send(req.clone());
-                                    })
-                                    .child("加载"),
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("asset_reload_{idx}")))
+                                            .px(px(7.0))
+                                            .h(px(18.0))
+                                            .flex()
+                                            .items_center()
+                                            .rounded(px(3.0))
+                                            .bg(rgb(theme::BG_INPUT))
+                                            .border_1()
+                                            .border_color(rgb(theme::BORDER_HAIRLINE))
+                                            .text_size(px(10.0))
+                                            .text_color(rgb(theme::ACCENT_STEEL))
+                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                            .cursor_pointer()
+                                            .on_click(move |_, _, _| {
+                                                let _ = tx_r.send(
+                                                    EditorRequest::ForceReloadAsset {
+                                                        relative_path: rel_reload.clone(),
+                                                    },
+                                                );
+                                            })
+                                            .child("重载"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("asset_load_{idx}")))
+                                            .px(px(8.0))
+                                            .h(px(18.0))
+                                            .flex()
+                                            .items_center()
+                                            .rounded(px(3.0))
+                                            .bg(rgb(theme::BG_INPUT))
+                                            .border_1()
+                                            .border_color(rgb(theme::BORDER_HAIRLINE))
+                                            .text_size(px(10.0))
+                                            .text_color(rgb(theme::TEXT_PRIMARY))
+                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                            .cursor_pointer()
+                                            .on_click(move |_, _, _| {
+                                                let _ = tx_a.send(req.clone());
+                                            })
+                                            .child("加载"),
+                                    ),
                             ),
                     );
                 }

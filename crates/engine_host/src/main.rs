@@ -1,4 +1,5 @@
 mod animation;
+mod asset_watcher;
 mod dxgi_ring;
 mod gltf_loader;
 mod hdr_loader;
@@ -22,6 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use animation::AnimationPlayer;
+use asset_watcher::{AssetWatchEvent, AssetWatcher, WatchedAssetKind};
 use dxgi_ring::{Dx12GpuContext, DxgiSharedSurfaceRing, create_dx12_gpu_context};
 use engine_ipc::{EditorRequest, EngineTelemetry, ExternalSlotDescriptor};
 use engine_sdk::bevy_reflect::TypeRegistry;
@@ -121,6 +123,9 @@ struct EngineHost {
     pie_snapshot: Option<scene_io::SceneFile>,
     profiler: FrameProfiler,
     anim_player: AnimationPlayer,
+    asset_watcher: AssetWatcher,
+    asset_reloads: u64,
+    last_asset_reload_error: String,
     dx12_validation: bool,
     initial_size: (u32, u32),
 }
@@ -250,6 +255,13 @@ impl EngineHost {
         );
 
         let now = Instant::now();
+        let project_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let asset_watcher = AssetWatcher::new(
+            project_root,
+            vec![PathBuf::from("assets"), PathBuf::from("scenes")],
+            Some(PathBuf::from("crates").join("plugin_render").join("src")),
+            Duration::from_millis(120),
+        );
         Self {
             world,
             schedule: Schedule::default(),
@@ -275,6 +287,9 @@ impl EngineHost {
             pie_snapshot: None,
             profiler: FrameProfiler::default(),
             anim_player: AnimationPlayer::default(),
+            asset_watcher,
+            asset_reloads: 0,
+            last_asset_reload_error: String::new(),
             dx12_validation,
             initial_size,
         }
@@ -573,6 +588,7 @@ impl EngineHost {
             default_glb_mesh_id,
             render_reloads: 0,
         });
+        self.asset_watcher.set_enabled(true);
         Ok(())
     }
 
@@ -1141,6 +1157,10 @@ impl EngineHost {
                     }
                 })
                 .unwrap_or_else(|| "NONE".to_string()),
+            asset_watch_enabled: self.asset_watcher.is_enabled(),
+            watched_asset_count: self.asset_watcher.watched_count(),
+            asset_reloads: self.asset_reloads,
+            last_asset_reload_error: self.last_asset_reload_error.clone(),
         };
 
         if let Ok(mut guard) = ipc.shared_state.lock() {
@@ -1547,6 +1567,21 @@ impl EngineHost {
                         .push_log(format!("Camera preset: {preset}"));
                 }
                 EditorRequest::SetGizmoActiveAxis { .. } => {}
+                EditorRequest::SetAssetWatchEnabled { enabled } => {
+                    self.asset_watcher.set_enabled(enabled);
+                    self.scene_bridge.push_log(format!(
+                        "[asset_watcher] Watching {} (tracked={})",
+                        if enabled { "enabled" } else { "disabled" },
+                        self.asset_watcher.watched_count()
+                    ));
+                }
+                EditorRequest::ForceReloadAsset { relative_path } => {
+                    if let Err(e) = self.asset_watcher.enqueue_force_reload(Path::new(&relative_path)) {
+                        self.last_asset_reload_error = e.clone();
+                        self.scene_bridge
+                            .push_log(format!("[asset_watcher] ForceReloadAsset rejected: {e}"));
+                    }
+                }
                 EditorRequest::Ping | EditorRequest::GetState => {}
             }
         }
@@ -1640,6 +1675,8 @@ impl EngineHost {
         let t_render = Instant::now();
         self.step_render_frame();
         let render_ms = t_render.elapsed().as_secs_f32() * 1000.0;
+
+        self.process_asset_hot_reloads();
 
         let total_ms = now.elapsed().as_secs_f32() * 1000.0;
         self.profiler.record(sim_ms, render_ms, total_ms);
@@ -1741,7 +1778,7 @@ impl EngineHost {
             let anim_playing_flag = if self.anim_player.playing { "on" } else { "off" };
             let prof = self.profiler.stats();
             println!(
-                "[RENDER_STATUS] plugin={render_name} version={} gen={} frame_seq={} size={}x{} tex={} fence={} fence_val={} vram_mb={} vram_creation_count={} render_reloads={} dx12_val_errs={val_errs} fps={:.1} uploaded_meshes={} shadow_map={sm}x{sm} textures={} ktx2_textures={} dynamic_instances={dyn_count} dynamic_glb_instances={dyn_glb_count} point_lights={pl_count} skybox=on debug_overlay={dbg_flag} exposure={:.2} fog={:.3} p95_ms={:.2} hdr_post=on fxaa={fxaa_flag} bloom_mips=3 csm_cascades={} hdr_env={hdr_env_flag} ibl={:.2} skinned_joints={} anim_clip={} anim_playing={anim_playing_flag}",
+                "[RENDER_STATUS] plugin={render_name} version={} gen={} frame_seq={} size={}x{} tex={} fence={} fence_val={} vram_mb={} vram_creation_count={} render_reloads={} dx12_val_errs={val_errs} fps={:.1} uploaded_meshes={} shadow_map={sm}x{sm} textures={} ktx2_textures={} dynamic_instances={dyn_count} dynamic_glb_instances={dyn_glb_count} point_lights={pl_count} skybox=on debug_overlay={dbg_flag} exposure={:.2} fog={:.3} p95_ms={:.2} hdr_post=on fxaa={fxaa_flag} bloom_mips=3 csm_cascades={} hdr_env={hdr_env_flag} ibl={:.2} skinned_joints={} anim_clip={} anim_playing={anim_playing_flag} watched_assets={} asset_reloads={}",
                 desc.render_version,
                 desc.generation,
                 desc.frame_seq,
@@ -1763,7 +1800,9 @@ impl EngineHost {
                 engine_render_sdk::CSM_CASCADES,
                 self.scene_bridge.ibl_intensity,
                 self.anim_player.joint_count(),
-                self.anim_player.active_clip_name()
+                self.anim_player.active_clip_name(),
+                self.asset_watcher.watched_count(),
+                self.asset_reloads
             );
         } else {
             println!("[RENDER_STATUS] disabled");
@@ -1827,7 +1866,120 @@ impl EngineHost {
         Ok((decoded.width, decoded.height))
     }
 
+    fn process_asset_hot_reloads(&mut self) {
+        let events = self.asset_watcher.poll_ready_events(4);
+        for event in events {
+            match self.apply_hot_asset_event(&event) {
+                Ok(true) => {
+                    self.asset_reloads += 1;
+                    self.last_asset_reload_error.clear();
+                    let msg = format!(
+                        "[asset_watcher] Reloaded {} ({}, total={})",
+                        event.relative_path.display(),
+                        event.kind.as_str(),
+                        self.asset_reloads
+                    );
+                    println!("[engine_host] {msg}");
+                    self.scene_bridge.push_log(msg);
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    let rel = event.relative_path.display().to_string();
+                    match self.asset_watcher.schedule_retry(event, &err) {
+                        Ok(delay) => {
+                            self.scene_bridge.push_log(format!(
+                                "[asset_watcher] Transient IO error on {rel}, retry in {}ms",
+                                delay.as_millis()
+                            ));
+                        }
+                        Err(_) => {
+                            let msg = format!("{rel}: {err}");
+                            self.last_asset_reload_error = msg.clone();
+                            eprintln!("[engine_host] [asset_watcher] Reload failed (rolled back): {msg}");
+                            self.scene_bridge.push_log(format!(
+                                "[asset_watcher] Reload failed (rolled back): {msg}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_hot_asset_event(&mut self, event: &AssetWatchEvent) -> Result<bool, String> {
+        match event.kind {
+            WatchedAssetKind::Glb => {
+                if !event.abs_path.exists() {
+                    return Err("glb file missing on disk".to_string());
+                }
+                let is_rigged = event
+                    .relative_path
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains("rigged");
+                if is_rigged {
+                    self.load_rigged_glb_into_runtime(&event.abs_path)?;
+                } else {
+                    self.load_glb_into_runtime(&event.abs_path)?;
+                }
+                Ok(true)
+            }
+            WatchedAssetKind::Ktx2 => {
+                if !event.abs_path.exists() {
+                    return Err("ktx2 file missing on disk".to_string());
+                }
+                let (cand_albedo, cand_mr) = asset_watcher::resolve_ktx2_pair(&event.abs_path);
+                let albedo = if cand_albedo.is_file() {
+                    cand_albedo
+                } else {
+                    event.abs_path.clone()
+                };
+                let mr = if cand_mr.is_file() {
+                    cand_mr
+                } else {
+                    event.abs_path.clone()
+                };
+                self.load_pbr_ktx2_into_runtime(&albedo, &mr)?;
+                Ok(true)
+            }
+            WatchedAssetKind::Hdr => {
+                if !event.abs_path.exists() {
+                    return Err("hdr file missing on disk".to_string());
+                }
+                self.load_hdr_env_into_runtime(&event.abs_path)?;
+                Ok(true)
+            }
+            WatchedAssetKind::Wgsl => {
+                if self.render_runtime.is_none() {
+                    return Ok(false);
+                }
+                #[cfg(feature = "static-plugins")]
+                {
+                    self.scene_bridge.push_log(format!(
+                        "[asset_watcher] WGSL '{}' changed (static-plugins build; dylib reload skipped)",
+                        event.relative_path.display()
+                    ));
+                    return Ok(false);
+                }
+                #[cfg(not(feature = "static-plugins"))]
+                {
+                    let plugin_path = self.default_plugin_path("plugin_render");
+                    self.reload_render_from(&plugin_path)?;
+                    Ok(true)
+                }
+            }
+            WatchedAssetKind::SceneOrPrefabRon => {
+                self.scene_bridge.push_log(format!(
+                    "[asset_watcher] Disk change detected for {} (EditorNotifiedOnly; dirty scene preserved)",
+                    event.relative_path.display()
+                ));
+                Ok(false)
+            }
+        }
+    }
+
     fn shutdown(&mut self) {
+        self.asset_watcher.set_enabled(false);
         self.ipc_server = None;
         self.schedule = Schedule::default();
 
@@ -2560,6 +2712,69 @@ fn run_script_mode(host: &mut EngineHost) {
                 } else {
                     println!("[ERR] raycast expects: raycast <ox> <oy> <oz> <dx> <dy> <dz> [max_toi] [layer_mask] [include_sensors]");
                 }
+            }
+            "load_template" => {
+                let tpl = arg.trim();
+                if tpl.is_empty() {
+                    println!("[ERR] load_template expects: load_template <empty_3d|starter_demo|physics_playground>");
+                } else {
+                    host.scene_bridge.load_template_scene(&mut host.world, tpl);
+                    *host.world.resource_mut::<CameraState>() = CameraState::default();
+                    println!("[OK] load_template template={tpl}");
+                }
+            }
+            "watch_assets" => match arg.trim() {
+                "on" | "1" | "true" => {
+                    host.asset_watcher.set_enabled(true);
+                    println!(
+                        "[OK] watch_assets enabled=true watched={}",
+                        host.asset_watcher.watched_count()
+                    );
+                }
+                "off" | "0" | "false" => {
+                    host.asset_watcher.set_enabled(false);
+                    println!("[OK] watch_assets enabled=false watched=0");
+                }
+                _ => println!("[ERR] watch_assets expects: watch_assets <on|off>"),
+            },
+            "force_reload_asset" => {
+                let rel = arg.trim();
+                if rel.is_empty() {
+                    println!("[ERR] force_reload_asset expects: force_reload_asset <relative_path>");
+                } else {
+                    match host.asset_watcher.enqueue_force_reload(Path::new(rel)) {
+                        Ok(()) => {
+                            host.process_asset_hot_reloads();
+                            println!(
+                                "[OK] force_reload_asset path={rel} asset_reloads={} last_err={}",
+                                host.asset_reloads,
+                                if host.last_asset_reload_error.is_empty() {
+                                    "NONE"
+                                } else {
+                                    host.last_asset_reload_error.as_str()
+                                }
+                            );
+                        }
+                        Err(e) => println!("[ERR] force_reload_asset: {e}"),
+                    }
+                }
+            }
+            "poll_assets" => {
+                let wait_ms = arg.trim().parse::<u64>().unwrap_or(0).min(2000);
+                if wait_ms > 0 {
+                    thread::sleep(Duration::from_millis(wait_ms));
+                }
+                host.process_asset_hot_reloads();
+                println!(
+                    "[OK] poll_assets watched={} asset_reloads={} last_err={}",
+                    host.asset_watcher.watched_count(),
+                    host.asset_reloads,
+                    if host.last_asset_reload_error.is_empty() {
+                        "NONE"
+                    } else {
+                        host.last_asset_reload_error.as_str()
+                    }
+                );
             }
             "panic_test" => {
                 host.world.resource_mut::<PanicTrigger>().armed = true;
