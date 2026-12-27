@@ -13,8 +13,8 @@
 
 - **双进程完全解耦 + GPU 零拷贝视口**：无头引擎进程 `engine_host` 与独立静态链接的桌面编辑器 `editor_gpui`（`gpui 0.3.0`）通过 Windows **DXGI 共享纹理三缓冲 + 共享 `ID3D12Fence`** 实现 DX12 → DX11 零 CPU 回读直出，并通过 Named Pipe JSON-Line（BRP 风格）通信。引擎崩溃或热重启时编辑器自动重连，编辑器热重载不丢失引擎状态与显存。
 - **全 Rust 热重载 + 保留源码级断点调试**：基于 `L0.5` 双层共享 SDK（`engine_sdk.dll` + `engine_render_sdk.dll`）实现唯一全局分配器与 `Full Swap` 动态库替换；通过版本化目录同步镜像 `.dll` + `.pdb`，热重载后的游戏逻辑与渲染插件仍可直接命中 LLDB/CodeLLDB 源码行断点，且支持 `bevy_reflect` + RON 字段热迁移与 `extern "C-unwind"` 跨 FFI Panic 安全隔离。
-- **Headless 优先 & 极简静态单体发布（ADR-005）**：渲染、物理、空间音频均为运行期可热插拔子系统，无头模式零图形/音频开销；Release 模式启用 `--features static-plugins` + Thin-LTO，可将整个引擎（含 `bevy_ecs` + `wgpu` + `rapier3d` + `cpal`）编译为 **`7.98 MB`** 单体 `engine_host.exe`，零外部 DLL 依赖。
-- **7-Pass 离屏 HDR PBR 渲染管线**：基于自研 `wgpu 31` DX12 渲染管线，包含 `2048×2048` 方向光 3×3 PCF 软阴影、线性 `Rgba16Float` HDR Cook-Torrance GGX PBR（支持 8 盏动态点光源、程序化天空盒与 Fresnel 半球 IBL）、半分辨率柔膝 Bloom 提取与 9-tap 可分离高斯模糊、ACES Filmic 色调映射 + Vignette + 指数雾，以及无泛光清晰 SDR 编辑器线框与 3D Gizmo 叠加层。
+- **Headless 优先 & 极简静态单体发布（ADR-005）**：渲染、物理、空间音频均为运行期可热插拔子系统，无头模式零图形/音频开销；Release 模式启用 `--features static-plugins` + Thin-LTO，可将整个引擎（含 `bevy_ecs` + `wgpu` + `rapier3d` + `cpal`）编译为 **`8.31 MiB`（8,718,336 B）** 单体 `engine_host.exe`，零外部 DLL 依赖。
+- **10-Pass 离屏 HDR PBR 渲染管线**：基于自研 `wgpu 31` DX12 渲染管线，包含 `2048×2048`×3 级联 CSM 方向光阴影（3×3 PCF）、线性 `Rgba16Float` HDR Cook-Torrance GGX PBR（支持 8 盏动态点光源、程序化天空盒、Fresnel 半球 IBL 与 Radiance `.hdr` 环境贴图）、3 级 Bloom 降/升采样帐篷滤波金字塔、FXAA 3.11、ACES Filmic 色调映射 + Vignette + 指数雾，以及无泛光清晰 SDR 编辑器线框与 3D Gizmo 叠加层。
 - **现代 DCC 风格桌面工作站编辑器**：内置 Outliner 层级树、实时反射 Inspector（含 `POST-PROCESSING (HDR)` 交互调参）、Assets 资产浏览器、Move/Rotate/Scale 3D Gizmo、视口射线拾取、128 步 Undo/Redo、`.ron` 场景与 `.prefab.ron` 预制体序列化、Play-in-Editor (PIE) 快照精准回滚，以及 120 帧滚动性能分析器与 48 帧火焰柱状图。
 
 ---
@@ -26,9 +26,9 @@
 | **1080p 零拷贝视口帧率** | **200.0 FPS** | DX12 → DX11 零 CPU 回读，30s 连续缩放 254 次重建 0 黑帧 |
 | **渲染插件热重载** | **41.66 ms** | Host `SlotMap` 持久显存池 `creation_count = 1`，后处理与纹理零丢失 |
 | **游戏逻辑热重载** | **1.17 s ~ 1.46 s** | 16 线程 10,000 实体并行更新，27 次连续真实重编重载 0 崩溃 |
-| **静态单体发布包体积** | **7.98 MB** | `--features static-plugins` Thin-LTO，`dumpbin` 验证 0 外部 DLL 依赖 |
+| **静态单体发布包体积** | **8.31 MiB** | `8,718,336 B`，`--features static-plugins` Thin-LTO，`dumpbin` 验证 0 外部 DLL 依赖 |
 | **DX12 验证层错误** | **0** | 全程开启 `D3D12SDKLayers.dll` 校验 |
-| **测试与编译质量** | **31 / 31 通过 · 0 warnings** | 全工作区 + 独立编辑器 + 静态 Release 均零警告 |
+| **测试与编译质量** | **47 / 47 通过 · 0 warnings** | 全工作区（33）+ 独立编辑器（14）+ 静态 Release 均零警告 |
 
 ---
 
@@ -40,7 +40,7 @@ flowchart LR
         SDK["L0.5a engine_sdk.dll<br/>bevy_ecs / bevy_tasks / bevy_reflect"]
         RSDK["L0.5b engine_render_sdk.dll<br/>wgpu 31 (DX12) / SlotMap 显存池"]
         PLogic["L2 plugin_logic (热重载)"]
-        PRender["L1 plugin_render (7-Pass HDR)"]
+        PRender["L1 plugin_render (10-Pass HDR)"]
         PPhys["L1 plugin_physics (rapier3d)"]
         PAudio["L1 plugin_spatial_audio (cpal WASAPI)"]
         SDK --> PLogic & PPhys & PAudio
@@ -65,7 +65,7 @@ flowchart LR
   - `crates/engine_sdk`（`L0.5a` `dylib`/`rlib`）：唯一 `System` 全局分配器、`bevy_ecs`/`bevy_tasks`/`bevy_reflect 0.20.1` 重导出、`HotSystem`/`EngineSet`、`SDK_ID` ABI 校验、核心反射组件（`Transform3D`、`MaterialPbr`、`PointLight3D`、`ParentEntity`、`RigidBody3D`、`AudioEmitter3D`）与 `full_swap` 字段迁移
   - `crates/engine_render_sdk`（`L0.5b` `dylib`/`rlib`）：`wgpu 31.0.1`（DX12 + WGSL）、`glam 0.34`、`SlotMap` 持久显存池、`SharedSurfaceRing` 抽象、`RenderPluginVTable`
   - `crates/engine_host`（`L0` `bin`）：无头主机、Frame Safe Point、版本化 `.dll`+`.pdb` 镜像加载器、DX12 共享表面环、零依赖 `.glb`/`.ktx2` 加载器、`.ron` 场景/预制体序列化、3D 射线拾取、120 帧 `FrameProfiler`、静态发布桥接
-  - `crates/plugin_render`（`L1` `cdylib`/`rlib`）：7-Pass 离屏 HDR PBR + 阴影 + Bloom + ACES + 天空盒 + 调试线框与 3D Gizmo
+  - `crates/plugin_render`（`L1` `cdylib`/`rlib`）：10-Pass 离屏 HDR PBR + 级联阴影 + 3 级 Bloom + FXAA + ACES + 天空盒 + 调试线框与 3D Gizmo
   - `crates/plugin_physics`（`L1` `cdylib`/`rlib`）：`rapier3d 0.36.1` 真实刚体物理插件
   - `crates/plugin_spatial_audio`（`L1` `cdylib`/`rlib`）：`cpal 0.18.2` 48 kHz 立体声 WASAPI 空间音频插件
   - `crates/plugin_logic` / `crates/plugin_mock_audio`：热重载游戏逻辑与可开关模拟音频插件
@@ -75,7 +75,7 @@ flowchart LR
 - **文档与自动化验收**：
   - `docs/DESIGN.md` & `docs/design/`：工作站设计规范与真机截图
   - `docs/ai-context/` & `docs/research/`：已归档架构决策（ADR-001 ~ ADR-006）与早期热重载实测笔记
-  - `scripts/verify_*.ps1`：覆盖 PoC-A、PoC-B 及 Phase 3B ~ Phase 5A 的端到端自动化验收脚本
+  - `scripts/verify_*.ps1`：覆盖 PoC-A、PoC-B 及 Phase 3B ~ Phase 7D 的端到端自动化验收脚本
 
 ---
 
@@ -118,6 +118,7 @@ pwsh -NoProfile -File .\scripts\verify_phase3c_static.ps1
 - [x] **Phase 1–2**：无头多线程 ECS 热重载（PoC-A）与双进程零拷贝 DX12→DX11 GPUI 视口（PoC-B）
 - [x] **Phase 3A–3F**：DCC 工作站、ADR-005 静态单体发布、GGX PBR、2048² 软阴影、Rapier3D 物理、cpal WASAPI 空间音频、`.glb`/`.ktx2` 加载、3D Gizmo、`.ron` 场景序列化与 Undo/Redo
 - [x] **Phase 4A–4F**：多实体动态实例化、视口射线拾取、8 盏动态点光源、资产浏览器、天空盒 IBL、父子层级、PIE 快照回滚、`.prefab.ron` 预制体、120 帧 Profiler
-- [x] **Phase 5A**：7-Pass 离屏 `Rgba16Float` HDR 后处理管线、Inspector HDR 面板、48 帧火焰柱状图
-- [ ] **Phase 5B（下一站）**：多级 Bloom 金字塔 + FXAA/SSAO 开关 + Inspector 动态增删组件
-- [ ] **Phase 5C–6A**：级联阴影贴图（CSM）、HDR 环境贴图（PMREM/IBL）、glTF 骨骼蒙皮与动画状态机
+- [x] **Phase 5A–5C**：10-Pass 离屏 `Rgba16Float` HDR 后处理管线（3 级 Bloom 金字塔 + FXAA 3.11）、3 级联 CSM 方向光阴影、Radiance `.hdr` 环境贴图与 IBL
+- [x] **Phase 6A–6C**：glTF 2.0 骨骼蒙皮与 GPU LBS 动画状态机、Rapier3D 多碰撞体/层级掩码/传感器/射线检测、纯 Rust Win32 GUI 自解压安装包（`v0.6.0`）
+- [ ] **Phase 7（`v0.7.0` 进行中）**：Project Hub 启动项目流（`Empty 3D` 默认 0 演示方块 + 光照天空与网格）、UE5 风格 Level Editor 布局、X/Y/Z 三轴 Gizmo 投影对齐（代码/单测/Release 构建与受保护的 GUI 重拍已完成；待人工/多模态视觉签收后手动打包）
+- [ ] **Phase 8A（下一站）**：资产目录文件监听与自动热重载（`.glb` / `.ktx2` / `.hdr` / `.wgsl`）

@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>09-rust-engine v0.7.0 — Level Editor</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "primary": "#9ecaff",
+            "tertiary-fixed-dim": "#f6bd52",
+            "on-error": "#690005",
+            "on-tertiary-fixed-variant": "#5e4200",
+            "primary-fixed": "#d1e4ff",
+            "secondary-fixed-dim": "#b3c8e5",
+            "tertiary-fixed": "#ffdea8",
+            "surface-container-highest": "#343538",
+            "on-secondary-fixed": "#041d33",
+            "on-primary-container": "#002b4d",
+            "surface-tint": "#9ecaff",
+            "on-primary-fixed-variant": "#00497c",
+            "primary-fixed-dim": "#9ecaff",
+            "on-surface-variant": "#c1c7d1",
+            "surface-bright": "#38393c",
+            "tertiary-container": "#ba881f",
+            "on-tertiary": "#422d00",
+            "error-container": "#93000a",
+            "surface-variant": "#343538",
+            "on-surface": "#e3e2e6",
+            "on-tertiary-container": "#392600",
+            "error": "#ffb4ab",
+            "on-secondary-container": "#a5bad7",
+            "on-primary": "#003258",
+            "inverse-surface": "#e3e2e6",
+            "on-tertiary-fixed": "#271900",
+            "on-primary-fixed": "#001d36",
+            "outline-variant": "#414750",
+            "on-background": "#e3e2e6",
+            "surface-container-high": "#292a2d",
+            "surface-container-low": "#1b1b1f",
+            "outline": "#8b919b",
+            "inverse-primary": "#17619e",
+            "inverse-on-surface": "#2f3033",
+            "on-secondary-fixed-variant": "#344860",
+            "on-secondary": "#1c3249",
+            "surface-container": "#1f1f23",
+            "on-error-container": "#ffdad6",
+            "secondary": "#b3c8e5",
+            "tertiary": "#f6bd52",
+            "surface": "#121316",
+            "secondary-fixed": "#d1e4ff",
+            "surface-dim": "#121316",
+            "surface-container-lowest": "#0d0e11",
+            "background": "#121316",
+            "primary-container": "#5894d4",
+            "secondary-container": "#364b63"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "space-lg": "0.75rem",
+            "gutter": "0.25rem",
+            "margin": "0.5rem",
+            "space-md": "0.5rem",
+            "space-xl": "1rem",
+            "space-xs": "0.125rem",
+            "space-sm": "0.25rem"
+          },
+          "fontFamily": {
+            "body-md": ["Inter"],
+            "headline-sm": ["Inter"],
+            "mono-sm": ["JetBrains Mono"],
+            "label-md": ["Inter"],
+            "headline-lg": ["Inter"],
+            "label-sm": ["Inter"],
+            "label-xs": ["Inter"],
+            "headline-md": ["Inter"],
+            "mono-md": ["JetBrains Mono"],
+            "body-sm": ["Inter"]
+          },
+          "fontSize": {
+            "body-md": ["12px", { "lineHeight": "16px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "headline-sm": ["13px", { "lineHeight": "18px", "letterSpacing": "0em", "fontWeight": "600" }],
+            "mono-sm": ["11px", { "lineHeight": "14px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "label-md": ["12px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "500" }],
+            "headline-lg": ["20px", { "lineHeight": "28px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "label-sm": ["11px", { "lineHeight": "14px", "letterSpacing": "0.01em", "fontWeight": "500" }],
+            "label-xs": ["10px", { "lineHeight": "12px", "letterSpacing": "0.04em", "fontWeight": "600" }],
+            "headline-md": ["16px", { "lineHeight": "22px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "mono-md": ["12px", { "lineHeight": "16px", "letterSpacing": "0em", "fontWeight": "400" }],
+            "body-sm": ["11px", { "lineHeight": "14px", "letterSpacing": "0em", "fontWeight": "400" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      font-size: 16px;
+      line-height: 1;
+      user-select: none;
+    }
+    .viewport-grid {
+      background-color: #121316;
+      background-image:
+        linear-gradient(to right, rgba(65, 71, 80, 0.22) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(65, 71, 80, 0.22) 1px, transparent 1px),
+        linear-gradient(to right, rgba(65, 71, 80, 0.45) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(65, 71, 80, 0.45) 1px, transparent 1px);
+      background-size: 24px 24px, 24px 24px, 120px 120px, 120px 120px;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #121316;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #343538;
+      border-radius: 2px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #414750;
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body-sm text-body-sm h-screen w-screen overflow-hidden flex flex-col select-none">
+<!-- 1) Top Menu Bar -->
+<header class="h-[30px] bg-surface-container-low border-b border-outline-variant flex items-center justify-between px-space-md shrink-0">
+<div class="flex items-center gap-space-lg">
+<div class="flex items-center gap-space-sm pr-space-md border-r border-outline-variant">
+<span class="material-symbols-outlined text-primary" style="font-size: 16px;">deployed_code</span>
+<span class="font-headline-sm text-headline-sm text-on-surface tracking-tight">09-rust-engine v0.7.0</span>
+</div>
+<nav class="flex items-center gap-space-xs">
+<button class="px-space-md py-space-xs rounded font-label-sm text-label-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors">File</button>
+<button class="px-space-md py-space-xs rounded font-label-sm text-label-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors">Edit</button>
+<button class="px-space-md py-space-xs rounded font-label-sm text-label-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors">Create</button>
+<button class="px-space-md py-space-xs rounded font-label-sm text-label-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors">Window</button>
+<button class="px-space-md py-space-xs rounded font-label-sm text-label-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors">Build</button>
+<button class="px-space-md py-space-xs rounded font-label-sm text-label-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors">Help</button>
+</nav>
+</div>
+<div class="flex items-center gap-space-md">
+<span class="font-mono-sm text-mono-sm text-on-surface-variant">MyNewGame / <span class="text-on-surface">scenes/main.ron</span> <span class="text-tertiary">*</span></span>
+</div>
+</header>
+<!-- 2) Main Toolbar -->
+<div class="h-[36px] bg-surface-container-low border-b border-outline-variant flex items-center justify-between px-space-md shrink-0">
+<!-- Left Actions -->
+<div class="flex items-center gap-space-sm">
+<button class="h-[26px] px-space-md bg-surface-container-high border border-outline-variant rounded-lg flex items-center gap-space-xs font-label-sm text-label-sm text-on-surface hover:bg-surface-bright transition-colors">
+<span class="material-symbols-outlined">save</span>
+<span>Save</span>
+</button>
+<div class="flex items-center bg-surface-container-high border border-outline-variant rounded-lg overflow-hidden">
+<button class="h-[26px] px-space-sm flex items-center justify-center text-on-surface-variant hover:bg-surface-bright hover:text-on-surface transition-colors border-r border-outline-variant" title="Undo">
+<span class="material-symbols-outlined">undo</span>
+</button>
+<button class="h-[26px] px-space-sm flex items-center justify-center text-on-surface-variant hover:bg-surface-bright hover:text-on-surface transition-colors" title="Redo">
+<span class="material-symbols-outlined">redo</span>
+</button>
+</div>
+<button class="h-[26px] px-space-md bg-surface-container-high border border-outline-variant rounded-lg flex items-center gap-space-xs font-label-sm text-label-sm text-on-surface hover:bg-surface-bright transition-colors">
+<span class="material-symbols-outlined text-primary">add</span>
+<span>Add</span>
+</button>
+</div>
+<!-- Center Transport Controls -->
+<div class="flex items-center gap-space-xs bg-surface-container-high border border-outline-variant rounded-lg p-space-xs">
+<button class="h-[22px] px-space-md rounded flex items-center gap-space-xs bg-primary-container text-on-primary-container font-label-sm text-label-sm hover:opacity-90 transition-opacity" id="btn-play">
+<span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">play_arrow</span>
+<span>Play</span>
+</button>
+<button class="h-[22px] w-[26px] rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-bright hover:text-on-surface transition-colors" id="btn-pause" title="Pause">
+<span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">pause</span>
+</button>
+<button class="h-[22px] w-[26px] rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-bright hover:text-on-surface transition-colors" id="btn-stop" title="Stop">
+<span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">stop</span>
+</button>
+<button class="h-[22px] w-[26px] rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-bright hover:text-on-surface transition-colors" id="btn-step" title="Step Frame">
+<span class="material-symbols-outlined">skip_next</span>
+</button>
+</div>
+<!-- Right Actions -->
+<div class="flex items-center gap-space-lg">
+<div class="flex items-center gap-space-sm px-space-md py-space-xs rounded bg-surface-container border border-outline-variant">
+<span class="w-2 h-2 rounded-full bg-tertiary-fixed-dim"></span>
+<span class="font-label-sm text-label-sm text-on-surface-variant">Hot-Reload Ready</span>
+</div>
+<button class="h-[26px] px-space-lg bg-primary-container text-on-primary-container rounded-lg flex items-center gap-space-xs font-label-sm text-label-sm hover:opacity-90 transition-opacity">
+<span class="material-symbols-outlined">inventory_2</span>
+<span>Package</span>
+</button>
+</div>
+</div>
+<!-- Main Docked Workspace -->
+<div class="flex-1 flex min-h-0 gap-gutter bg-surface p-gutter">
+<!-- 3) Left Collapsible 'Place Actors' Panel (210px) -->
+<aside class="w-[210px] bg-surface-container-low border border-outline-variant flex flex-col shrink-0 transition-all duration-150" id="place-actors-panel">
+<div class="h-[28px] px-space-md border-b border-outline-variant flex items-center justify-between bg-surface-container">
+<span class="font-headline-sm text-headline-sm text-on-surface">Place Actors</span>
+<button class="text-on-surface-variant hover:text-on-surface" id="toggle-place-actors" title="Collapse Panel">
+<span class="material-symbols-outlined">chevron_left</span>
+</button>
+</div>
+<!-- Search -->
+<div class="p-space-md border-b border-outline-variant">
+<div class="relative flex items-center">
+<span class="material-symbols-outlined absolute left-space-sm text-outline" style="font-size: 14px;">search</span>
+<input class="w-full h-[24px] pl-[24px] pr-space-sm bg-surface-container-high border border-outline-variant rounded font-body-sm text-body-sm text-on-surface placeholder-outline focus:outline-none focus:border-primary" placeholder="Search actors..." type="text"/>
+</div>
+</div>
+<!-- Category Pills -->
+<div class="px-space-md py-space-sm border-b border-outline-variant flex flex-wrap gap-space-xs">
+<button class="px-space-sm py-space-xs rounded-lg bg-primary-container text-on-primary-container font-label-xs text-label-xs">Basic</button>
+<button class="px-space-sm py-space-xs rounded-lg bg-surface-container-high text-on-surface-variant hover:text-on-surface font-label-xs text-label-xs">Shapes</button>
+<button class="px-space-sm py-space-xs rounded-lg bg-surface-container-high text-on-surface-variant hover:text-on-surface font-label-xs text-label-xs">Lights</button>
+<button class="px-space-sm py-space-xs rounded-lg bg-surface-container-high text-on-surface-variant hover:text-on-surface font-label-xs text-label-xs">Camera</button>
+</div>
+<!-- Clickable Actor Items -->
+<div class="flex-1 overflow-y-auto p-space-sm flex flex-col gap-space-xs">
+<button class="h-[26px] px-space-sm rounded flex items-center gap-space-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors text-left">
+<span class="material-symbols-outlined text-outline" style="font-size: 15px;">radio_button_unchecked</span>
+<span class="font-body-sm text-body-sm">Empty Node</span>
+</button>
+<button class="h-[26px] px-space-sm rounded flex items-center gap-space-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors text-left">
+<span class="material-symbols-outlined text-primary" style="font-size: 15px;">deployed_code</span>
+<span class="font-body-sm text-body-sm">Cube</span>
+</button>
+<button class="h-[26px] px-space-sm rounded flex items-center gap-space-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors text-left">
+<span class="material-symbols-outlined text-primary" style="font-size: 15px;">language</span>
+<span class="font-body-sm text-body-sm">Sphere</span>
+</button>
+<button class="h-[26px] px-space-sm rounded flex items-center gap-space-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors text-left">
+<span class="material-symbols-outlined text-primary" style="font-size: 15px;">crop_square</span>
+<span class="font-body-sm text-body-sm">Plane</span>
+</button>
+<button class="h-[26px] px-space-sm rounded flex items-center gap-space-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors text-left">
+<span class="material-symbols-outlined text-primary" style="font-size: 15px;">database</span>
+<span class="font-body-sm text-body-sm">Cylinder</span>
+</button>
+<button class="h-[26px] px-space-sm rounded flex items-center gap-space-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors text-left">
+<span class="material-symbols-outlined text-primary" style="font-size: 15px;">medication</span>
+<span class="font-body-sm text-body-sm">Capsule</span>
+</button>
+<div class="my-space-xs border-t border-outline-variant"></div>
+<button class="h-[26px] px-space-sm rounded flex items-center gap-space-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors text-left">
+<span class="material-symbols-outlined text-tertiary" style="font-size: 15px;">wb_sunny</span>
+<span class="font-body-sm text-body-sm">Directional Light</span>
+</button>
+<button class="h-[26px] px-space-sm rounded flex items-center gap-space-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors text-left">
+<span class="material-symbols-outlined text-tertiary" style="font-size: 15px;">lightbulb</span>
+<span class="font-body-sm text-body-sm">Point Light</span>
+</button>
+<button class="h-[26px] px-space-sm rounded flex items-center gap-space-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors text-left">
+<span class="material-symbols-outlined text-secondary" style="font-size: 15px;">videocam</span>
+<span class="font-body-sm text-body-sm">Camera</span>
+</button>
+</div>
+</aside>
+<!-- Center Column: Viewport + Bottom Tabbed Drawer -->
+<div class="flex-1 flex flex-col min-w-0 gap-gutter">
+<!-- 4) Center 3D Viewport -->
+<main class="flex-1 relative bg-surface border border-outline-variant overflow-hidden viewport-grid flex items-center justify-center">
+<!-- Top-Left Viewport Controls -->
+<div class="absolute top-space-md left-space-md flex items-center gap-space-xs z-10">
+<button class="h-[24px] px-space-md bg-surface-container-low/90 border border-outline-variant rounded flex items-center gap-space-xs font-label-sm text-label-sm text-on-surface hover:bg-surface-container-high">
+<span>Perspective</span>
+<span class="material-symbols-outlined" style="font-size: 14px;">expand_more</span>
+</button>
+<button class="h-[24px] px-space-md bg-surface-container-low/90 border border-outline-variant rounded flex items-center gap-space-xs font-label-sm text-label-sm text-on-surface hover:bg-surface-container-high">
+<span>Lit</span>
+<span class="material-symbols-outlined" style="font-size: 14px;">expand_more</span>
+</button>
+</div>
+<!-- Top-Right Transform & Snap Toolbar -->
+<div class="absolute top-space-md right-space-md flex items-center gap-space-xs z-10">
+<div class="flex items-center bg-surface-container-low/90 border border-outline-variant rounded p-space-xs gap-space-xs">
+<button class="viewport-tool h-[22px] w-[24px] rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface" title="Select (Q)">
+<span class="material-symbols-outlined" style="font-size: 15px;">arrow_selector_tool</span>
+</button>
+<button class="viewport-tool h-[22px] w-[24px] rounded flex items-center justify-center bg-primary-container text-on-primary-container" title="Move (W)">
+<span class="material-symbols-outlined" style="font-size: 15px;">open_with</span>
+</button>
+<button class="viewport-tool h-[22px] w-[24px] rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface" title="Rotate (E)">
+<span class="material-symbols-outlined" style="font-size: 15px;">360</span>
+</button>
+<button class="viewport-tool h-[22px] w-[24px] rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface" title="Scale (R)">
+<span class="material-symbols-outlined" style="font-size: 15px;">aspect_ratio</span>
+</button>
+</div>
+<div class="flex items-center bg-surface-container-low/90 border border-outline-variant rounded p-space-xs gap-space-xs font-label-xs text-label-xs">
+<button class="h-[22px] px-space-sm rounded text-on-surface hover:bg-surface-container-high">World</button>
+<div class="w-[1px] h-[14px] bg-outline-variant"></div>
+<button class="h-[22px] px-space-sm rounded text-primary hover:bg-surface-container-high flex items-center gap-space-xs" title="Grid Snap">
+<span class="material-symbols-outlined" style="font-size: 13px;">grid_on</span>
+<span class="font-mono-sm text-mono-sm">1.0</span>
+</button>
+<button class="h-[22px] px-space-sm rounded text-primary hover:bg-surface-container-high flex items-center gap-space-xs" title="Angle Snap">
+<span class="material-symbols-outlined" style="font-size: 13px;">rotate_right</span>
+<span class="font-mono-sm text-mono-sm">15°</span>
+</button>
+<div class="w-[1px] h-[14px] bg-outline-variant"></div>
+<button class="h-[22px] px-space-sm rounded text-on-surface-variant hover:bg-surface-container-high flex items-center gap-space-xs" title="Camera Speed">
+<span class="material-symbols-outlined" style="font-size: 13px;">speed</span>
+<span class="font-mono-sm text-mono-sm">4</span>
+</button>
+<button class="h-[22px] px-space-sm rounded text-on-surface-variant hover:bg-surface-container-high font-mono-sm text-mono-sm" title="Focus Selected (F)">F</button>
+</div>
+</div>
+<!-- 3D Scene: Selected Block + Crisp RGB X/Y/Z Gizmo -->
+<div class="relative flex items-center justify-center">
+<svg class="overflow-visible" height="240" viewbox="0 0 260 240" width="260">
+<!-- Ground Shadow -->
+<polygon fill="rgba(0,0,0,0.45)" points="130,185 195,152 130,120 65,152"></polygon>
+<!-- Isometric Selected Cube -->
+<polygon fill="#343538" points="130,68 190,98 130,128 70,98" stroke="#9ecaff" stroke-width="1.5"></polygon>
+<polygon fill="#292a2d" points="70,98 130,128 130,188 70,158" stroke="#9ecaff" stroke-width="1.5"></polygon>
+<polygon fill="#1f1f23" points="190,98 130,128 130,188 190,158" stroke="#9ecaff" stroke-width="1.5"></polygon>
+<!-- 3D Transform Gizmo (Origin at Cube Center 130,128) -->
+<!-- Y Axis (Green) -->
+<line stroke="#4ade80" stroke-width="2.5" x1="130" x2="130" y1="128" y2="32"></line>
+<polygon fill="#4ade80" points="130,22 125,34 135,34"></polygon>
+<text fill="#4ade80" font-family="JetBrains Mono" font-size="11" font-weight="600" x="136" y="30">Y</text>
+<!-- X Axis (Red) -->
+<line stroke="#f87171" stroke-width="2.5" x1="130" x2="215" y1="128" y2="170"></line>
+<polygon fill="#f87171" points="224,175 211,174 216,164"></polygon>
+<text fill="#f87171" font-family="JetBrains Mono" font-size="11" font-weight="600" x="225" y="182">X</text>
+<!-- Z Axis (Blue) -->
+<line stroke="#60a5fa" stroke-width="2.5" x1="130" x2="45" y1="128" y2="170"></line>
+<polygon fill="#60a5fa" points="36,175 44,164 49,174"></polygon>
+<text fill="#60a5fa" font-family="JetBrains Mono" font-size="11" font-weight="600" x="24" y="182">Z</text>
+<!-- Center Origin Handle -->
+<circle cx="130" cy="128" fill="#e3e2e6" r="4.5" stroke="#121316" stroke-width="1.5"></circle>
+</svg>
+</div>
+<!-- Bottom-Left Telemetry -->
+<div class="absolute bottom-space-md left-space-md px-space-md py-space-xs bg-surface-container-low/90 border border-outline-variant rounded font-mono-sm text-mono-sm text-on-surface-variant">
+<span class="text-on-surface">144 FPS</span> | 6.9 ms
+        </div>
+<!-- Bottom-Right 3D RGB Axis Gizmo -->
+<div class="absolute bottom-space-md right-space-md w-[54px] h-[54px] bg-surface-container-low/80 border border-outline-variant rounded flex items-center justify-center">
+<svg height="42" viewbox="0 0 42 42" width="42">
+<line stroke="#4ade80" stroke-width="2" x1="21" x2="21" y1="21" y2="6"></line>
+<text fill="#4ade80" font-family="JetBrains Mono" font-size="8" x="18" y="6">Y</text>
+<line stroke="#f87171" stroke-width="2" x1="21" x2="35" y1="21" y2="29"></line>
+<text fill="#f87171" font-family="JetBrains Mono" font-size="8" x="35" y="34">X</text>
+<line stroke="#60a5fa" stroke-width="2" x1="21" x2="7" y1="21" y2="29"></line>
+<text fill="#60a5fa" font-family="JetBrains Mono" font-size="8" x="2" y="34">Z</text>
+<circle cx="21" cy="21" fill="#e3e2e6" r="2.5"></circle>
+</svg>
+</div>
+</main>
+<!-- 6) Bottom Tabbed Drawer (Content Browser & Output Log) -->
+<section class="h-[210px] bg-surface-container-low border border-outline-variant flex flex-col shrink-0">
+<!-- Drawer Tabs -->
+<div class="h-[28px] px-space-md border-b border-outline-variant flex items-center justify-between bg-surface-container">
+<div class="flex items-center gap-space-md h-full">
+<button class="drawer-tab h-full px-space-sm flex items-center gap-space-xs border-b-2 border-primary text-primary font-headline-sm text-headline-sm" data-tab="content-browser">
+<span class="material-symbols-outlined" style="font-size: 14px;">folder_open</span>
+<span>Content Browser</span>
+</button>
+<button class="drawer-tab h-full px-space-sm flex items-center gap-space-xs border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-headline-sm text-headline-sm" data-tab="output-log">
+<span class="material-symbols-outlined" style="font-size: 14px;">terminal</span>
+<span>Output Log</span>
+</button>
+</div>
+<div class="flex items-center gap-space-xs">
+<button class="h-[20px] px-space-sm bg-primary-container text-on-primary-container rounded font-label-xs text-label-xs flex items-center gap-space-xs">
+<span class="material-symbols-outlined" style="font-size: 12px;">add</span>
+<span>Add</span>
+</button>
+<button class="h-[20px] px-space-sm bg-surface-container-high border border-outline-variant text-on-surface rounded font-label-xs text-label-xs">Import</button>
+<button class="h-[20px] px-space-sm bg-surface-container-high border border-outline-variant text-on-surface rounded font-label-xs text-label-xs">Save All</button>
+</div>
+</div>
+<!-- Content Browser View -->
+<div class="flex-1 flex min-h-0" id="tab-content-browser">
+<!-- Left Folder Tree -->
+<div class="w-[180px] border-r border-outline-variant p-space-sm overflow-y-auto flex flex-col gap-space-xs">
+<div class="flex items-center gap-space-xs px-space-sm py-space-xs rounded bg-surface-container-high text-primary font-body-sm text-body-sm cursor-pointer">
+<span class="material-symbols-outlined" style="font-size: 14px;">folder</span>
+<span>assets/</span>
+</div>
+<div class="flex items-center gap-space-xs px-space-sm py-space-xs pl-space-xl rounded text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface font-body-sm text-body-sm cursor-pointer">
+<span class="material-symbols-outlined" style="font-size: 14px;">folder</span>
+<span>materials/</span>
+</div>
+<div class="flex items-center gap-space-xs px-space-sm py-space-xs pl-space-xl rounded text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface font-body-sm text-body-sm cursor-pointer">
+<span class="material-symbols-outlined" style="font-size: 14px;">folder</span>
+<span>meshes/</span>
+</div>
+<div class="flex items-center gap-space-xs px-space-sm py-space-xs rounded text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface font-body-sm text-body-sm cursor-pointer">
+<span class="material-symbols-outlined" style="font-size: 14px;">folder</span>
+<span>scenes/</span>
+</div>
+</div>
+<!-- Right Asset Card Grid -->
+<div class="flex-1 p-space-md overflow-y-auto grid grid-cols-6 gap-space-md content-start">
+<div class="bg-surface-container-high border border-outline-variant rounded-lg p-space-sm flex flex-col items-center gap-space-xs hover:border-primary cursor-pointer transition-colors">
+<div class="w-full h-[56px] bg-surface-container-lowest rounded flex items-center justify-center">
+<span class="material-symbols-outlined text-primary" style="font-size: 28px;">deployed_code</span>
+</div>
+<span class="font-body-sm text-body-sm text-on-surface truncate w-full text-center">crate_01.glb</span>
+<span class="font-label-xs text-label-xs text-outline">Mesh</span>
+</div>
+<div class="bg-surface-container-high border border-outline-variant rounded-lg p-space-sm flex flex-col items-center gap-space-xs hover:border-primary cursor-pointer transition-colors">
+<div class="w-full h-[56px] bg-surface-container-lowest rounded flex items-center justify-center">
+<span class="material-symbols-outlined text-tertiary" style="font-size: 28px;">palette</span>
+</div>
+<span class="font-body-sm text-body-sm text-on-surface truncate w-full text-center">metal_pbr.mat</span>
+<span class="font-label-xs text-label-xs text-outline">Material</span>
+</div>
+<div class="bg-surface-container-high border border-outline-variant rounded-lg p-space-sm flex flex-col items-center gap-space-xs hover:border-primary cursor-pointer transition-colors">
+<div class="w-full h-[56px] bg-surface-container-lowest rounded flex items-center justify-center">
+<span class="material-symbols-outlined text-secondary" style="font-size: 28px;">description</span>
+</div>
+<span class="font-body-sm text-body-sm text-on-surface truncate w-full text-center">main.ron</span>
+<span class="font-label-xs text-label-xs text-outline">Scene</span>
+</div>
+<div class="bg-surface-container-high border border-outline-variant rounded-lg p-space-sm flex flex-col items-center gap-space-xs hover:border-primary cursor-pointer transition-colors">
+<div class="w-full h-[56px] bg-surface-container-lowest rounded flex items-center justify-center">
+<span class="material-symbols-outlined text-primary" style="font-size: 28px;">image</span>
+</div>
+<span class="font-body-sm text-body-sm text-on-surface truncate w-full text-center">concrete_n.png</span>
+<span class="font-label-xs text-label-xs text-outline">Texture</span>
+</div>
+</div>
+</div>
+<!-- Output Log View (Hidden by default) -->
+<div class="hidden flex-1 p-space-md overflow-y-auto font-mono-sm text-mono-sm bg-surface-container-lowest flex-col gap-space-xs" id="tab-output-log">
+<div class="text-on-surface-variant">[00:01.12] <span class="text-primary">INFO</span> 09-rust-engine v0.7.0 initialized (DX12 Backend)</div>
+<div class="text-on-surface-variant">[00:01.45] <span class="text-primary">INFO</span> Loaded scene: MyNewGame/scenes/main.ron (4 entities)</div>
+<div class="text-on-surface-variant">[00:02.04] <span class="text-tertiary">WARN</span> Shadow cascade bias clamped to 0.0025</div>
+<div class="text-on-surface-variant">[00:02.18] <span class="text-primary">INFO</span> Hot-Reload watcher active on assets/</div>
+</div>
+</section>
+</div>
+<!-- 5) Right Column (320px): World Outliner + Details / Inspector -->
+<aside class="w-[320px] flex flex-col gap-gutter shrink-0 min-h-0">
+<!-- Top: World Outliner -->
+<section class="h-[220px] bg-surface-container-low border border-outline-variant flex flex-col shrink-0">
+<div class="h-[28px] px-space-md border-b border-outline-variant flex items-center justify-between bg-surface-container">
+<span class="font-headline-sm text-headline-sm text-on-surface">World Outliner</span>
+<button class="text-on-surface-variant hover:text-on-surface" title="Add Entity">
+<span class="material-symbols-outlined" style="font-size: 16px;">add</span>
+</button>
+</div>
+<div class="p-space-sm border-b border-outline-variant">
+<div class="relative flex items-center">
+<span class="material-symbols-outlined absolute left-space-sm text-outline" style="font-size: 14px;">search</span>
+<input class="w-full h-[22px] pl-[24px] pr-space-sm bg-surface-container-high border border-outline-variant rounded font-body-sm text-body-sm text-on-surface placeholder-outline focus:outline-none focus:border-primary" placeholder="Filter outliner..." type="text"/>
+</div>
+</div>
+<div class="flex-1 overflow-y-auto py-space-xs flex flex-col">
+<div class="h-[22px] px-space-md flex items-center justify-between bg-surface-container-high border-l-2 border-primary text-primary cursor-pointer">
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined" style="font-size: 14px;">deployed_code</span>
+<span class="font-body-sm text-body-sm">Player_Cube</span>
+</div>
+<div class="flex items-center gap-space-xs text-on-surface-variant">
+<span class="material-symbols-outlined" style="font-size: 13px;">visibility</span>
+<span class="material-symbols-outlined" style="font-size: 13px;">lock_open</span>
+</div>
+</div>
+<div class="h-[22px] px-space-md flex items-center justify-between text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface cursor-pointer">
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined text-tertiary" style="font-size: 14px;">wb_sunny</span>
+<span class="font-body-sm text-body-sm">DirectionalLight_01</span>
+</div>
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined" style="font-size: 13px;">visibility</span>
+<span class="material-symbols-outlined" style="font-size: 13px;">lock_open</span>
+</div>
+</div>
+<div class="h-[22px] px-space-md flex items-center justify-between text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface cursor-pointer">
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined text-secondary" style="font-size: 14px;">videocam</span>
+<span class="font-body-sm text-body-sm">MainCamera</span>
+</div>
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined" style="font-size: 13px;">visibility</span>
+<span class="material-symbols-outlined" style="font-size: 13px;">lock</span>
+</div>
+</div>
+<div class="h-[22px] px-space-md flex items-center justify-between text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface cursor-pointer">
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined" style="font-size: 14px;">crop_square</span>
+<span class="font-body-sm text-body-sm">Ground_Plane</span>
+</div>
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined" style="font-size: 13px;">visibility</span>
+<span class="material-symbols-outlined" style="font-size: 13px;">lock_open</span>
+</div>
+</div>
+</div>
+</section>
+<!-- Bottom: Details / Inspector -->
+<section class="flex-1 bg-surface-container-low border border-outline-variant flex flex-col min-h-0">
+<div class="h-[28px] px-space-md border-b border-outline-variant flex items-center justify-between bg-surface-container shrink-0">
+<span class="font-headline-sm text-headline-sm text-on-surface">Details / Inspector</span>
+<span class="font-mono-sm text-mono-sm text-primary">Player_Cube</span>
+</div>
+<div class="flex-1 overflow-y-auto p-space-md flex flex-col gap-space-md">
+<!-- Transform Card -->
+<div class="border border-outline-variant rounded bg-surface-container">
+<div class="h-[24px] px-space-sm border-b border-outline-variant flex items-center gap-space-xs bg-surface-container-high">
+<span class="material-symbols-outlined" style="font-size: 14px;">expand_more</span>
+<span class="font-label-sm text-label-sm text-on-surface">Transform</span>
+</div>
+<div class="p-space-sm flex flex-col gap-space-sm">
+<!-- Position -->
+<div class="flex items-center gap-space-sm">
+<span class="w-[54px] font-label-xs text-label-xs text-on-surface-variant">Position</span>
+<div class="flex-1 grid grid-cols-3 gap-space-xs">
+<div class="flex items-center bg-surface-container-high border border-outline-variant rounded overflow-hidden">
+<span class="w-[4px] h-[20px] bg-error"></span>
+<input class="w-full h-[20px] px-space-xs bg-transparent font-mono-sm text-mono-sm text-on-surface focus:outline-none" type="text" value="0.00"/>
+</div>
+<div class="flex items-center bg-surface-container-high border border-outline-variant rounded overflow-hidden">
+<span class="w-[4px] h-[20px] bg-tertiary-fixed-dim"></span>
+<input class="w-full h-[20px] px-space-xs bg-transparent font-mono-sm text-mono-sm text-on-surface focus:outline-none" type="text" value="1.00"/>
+</div>
+<div class="flex items-center bg-surface-container-high border border-outline-variant rounded overflow-hidden">
+<span class="w-[4px] h-[20px] bg-primary"></span>
+<input class="w-full h-[20px] px-space-xs bg-transparent font-mono-sm text-mono-sm text-on-surface focus:outline-none" type="text" value="0.00"/>
+</div>
+</div>
+</div>
+<!-- Rotation -->
+<div class="flex items-center gap-space-sm">
+<span class="w-[54px] font-label-xs text-label-xs text-on-surface-variant">Rotation</span>
+<div class="flex-1 grid grid-cols-3 gap-space-xs">
+<div class="flex items-center bg-surface-container-high border border-outline-variant rounded overflow-hidden">
+<span class="w-[4px] h-[20px] bg-error"></span>
+<input class="w-full h-[20px] px-space-xs bg-transparent font-mono-sm text-mono-sm text-on-surface focus:outline-none" type="text" value="0.0°"/>
+</div>
+<div class="flex items-center bg-surface-container-high border border-outline-variant rounded overflow-hidden">
+<span class="w-[4px] h-[20px] bg-tertiary-fixed-dim"></span>
+<input class="w-full h-[20px] px-space-xs bg-transparent font-mono-sm text-mono-sm text-on-surface focus:outline-none" type="text" value="45.0°"/>
+</div>
+<div class="flex items-center bg-surface-container-high border border-outline-variant rounded overflow-hidden">
+<span class="w-[4px] h-[20px] bg-primary"></span>
+<input class="w-full h-[20px] px-space-xs bg-transparent font-mono-sm text-mono-sm text-on-surface focus:outline-none" type="text" value="0.0°"/>
+</div>
+</div>
+</div>
+<!-- Scale -->
+<div class="flex items-center gap-space-sm">
+<span class="w-[54px] font-label-xs text-label-xs text-on-surface-variant">Scale</span>
+<div class="flex-1 grid grid-cols-3 gap-space-xs">
+<div class="flex items-center bg-surface-container-high border border-outline-variant rounded overflow-hidden">
+<span class="w-[4px] h-[20px] bg-error"></span>
+<input class="w-full h-[20px] px-space-xs bg-transparent font-mono-sm text-mono-sm text-on-surface focus:outline-none" type="text" value="1.00"/>
+</div>
+<div class="flex items-center bg-surface-container-high border border-outline-variant rounded overflow-hidden">
+<span class="w-[4px] h-[20px] bg-tertiary-fixed-dim"></span>
+<input class="w-full h-[20px] px-space-xs bg-transparent font-mono-sm text-mono-sm text-on-surface focus:outline-none" type="text" value="1.00"/>
+</div>
+<div class="flex items-center bg-surface-container-high border border-outline-variant rounded overflow-hidden">
+<span class="w-[4px] h-[20px] bg-primary"></span>
+<input class="w-full h-[20px] px-space-xs bg-transparent font-mono-sm text-mono-sm text-on-surface focus:outline-none" type="text" value="1.00"/>
+</div>
+</div>
+</div>
+</div>
+</div>
+<!-- Mesh / Material Card -->
+<div class="border border-outline-variant rounded bg-surface-container">
+<div class="h-[24px] px-space-sm border-b border-outline-variant flex items-center gap-space-xs bg-surface-container-high">
+<span class="material-symbols-outlined" style="font-size: 14px;">expand_more</span>
+<span class="font-label-sm text-label-sm text-on-surface">Mesh / Material</span>
+</div>
+<div class="p-space-sm flex flex-col gap-space-sm">
+<div class="flex items-center justify-between">
+<span class="font-label-xs text-label-xs text-on-surface-variant">Base Color</span>
+<div class="flex items-center gap-space-xs">
+<div class="w-[18px] h-[18px] rounded bg-primary-container border border-outline-variant"></div>
+<span class="font-mono-sm text-mono-sm text-on-surface">#5894D4</span>
+</div>
+</div>
+<div class="flex items-center justify-between gap-space-md">
+<span class="font-label-xs text-label-xs text-on-surface-variant w-[64px]">Metallic</span>
+<input class="flex-1 h-1 accent-primary bg-surface-container-high rounded cursor-pointer" max="100" min="0" type="range" value="35"/>
+<span class="font-mono-sm text-mono-sm text-on-surface w-[28px] text-right">0.35</span>
+</div>
+<div class="flex items-center justify-between gap-space-md">
+<span class="font-label-xs text-label-xs text-on-surface-variant w-[64px]">Roughness</span>
+<input class="flex-1 h-1 accent-primary bg-surface-container-high rounded cursor-pointer" max="100" min="0" type="range" value="60"/>
+<span class="font-mono-sm text-mono-sm text-on-surface w-[28px] text-right">0.60</span>
+</div>
+</div>
+</div>
+<!-- Physics Collider Card -->
+<div class="border border-outline-variant rounded bg-surface-container">
+<div class="h-[24px] px-space-sm border-b border-outline-variant flex items-center justify-between bg-surface-container-high">
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined" style="font-size: 14px;">expand_more</span>
+<span class="font-label-sm text-label-sm text-on-surface">Physics Collider</span>
+</div>
+<input checked="" class="w-[14px] h-[14px] rounded bg-surface-container-high border-outline-variant text-primary-container focus:ring-0" type="checkbox"/>
+</div>
+<div class="p-space-sm flex flex-col gap-space-xs">
+<div class="flex items-center justify-between">
+<span class="font-label-xs text-label-xs text-on-surface-variant">Shape</span>
+<span class="font-mono-sm text-mono-sm text-on-surface">BoxCollider</span>
+</div>
+<div class="flex items-center justify-between">
+<span class="font-label-xs text-label-xs text-on-surface-variant">Mass (kg)</span>
+<span class="font-mono-sm text-mono-sm text-on-surface">10.0</span>
+</div>
+</div>
+</div>
+<!-- Full-width + Add Component Button -->
+<button class="w-full h-[28px] bg-surface-container-high border border-outline-variant rounded-lg flex items-center justify-center gap-space-xs font-label-sm text-label-sm text-primary hover:bg-surface-bright transition-colors">
+<span class="material-symbols-outlined" style="font-size: 15px;">add</span>
+<span>Add Component</span>
+</button>
+</div>
+</section>
+</aside>
+</div>
+<!-- 7) Slim Bottom Status Bar -->
+<footer class="h-[22px] bg-surface-container-low border-t border-outline-variant px-space-md flex items-center justify-between shrink-0">
+<div class="flex items-center gap-space-sm">
+<span class="w-2 h-2 rounded-full bg-primary"></span>
+<span class="font-mono-sm text-mono-sm text-on-surface-variant">DX12 Zero-Copy Connected</span>
+</div>
+<div class="font-mono-sm text-mono-sm text-outline">
+      09-rust-engine v0.7.0 | Entities: 4 | Mem: 142.8 MB
+    </div>
+</footer>
+<script>
+    // Drawer Tab Switching
+    document.querySelectorAll('.drawer-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.drawer-tab').forEach(t => {
+          t.classList.remove('border-primary', 'text-primary');
+          t.classList.add('border-transparent', 'text-on-surface-variant');
+        });
+        tab.classList.add('border-primary', 'text-primary');
+        tab.classList.remove('border-transparent', 'text-on-surface-variant');
+
+        const target = tab.getAttribute('data-tab');
+        document.getElementById('tab-content-browser').classList.toggle('hidden', target !== 'content-browser');
+        document.getElementById('tab-output-log').classList.toggle('hidden', target !== 'output-log');
+        if (target === 'output-log') {
+          document.getElementById('tab-output-log').classList.add('flex');
+        }
+      });
+    });
+
+    // Viewport Tool Selection
+    document.querySelectorAll('.viewport-tool').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.viewport-tool').forEach(b => {
+          b.classList.remove('bg-primary-container', 'text-on-primary-container');
+          b.classList.add('text-on-surface-variant');
+        });
+        btn.classList.add('bg-primary-container', 'text-on-primary-container');
+        btn.classList.remove('text-on-surface-variant');
+      });
+    });
+
+    // Collapsible Place Actors Panel
+    const toggleBtn = document.getElementById('toggle-place-actors');
+    const panel = document.getElementById('place-actors-panel');
+    toggleBtn.addEventListener('click', () => {
+      panel.classList.toggle('w-[210px]');
+      panel.classList.toggle('w-[36px]');
+    });
+  </script>
+</body></html>

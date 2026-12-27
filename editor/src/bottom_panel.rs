@@ -461,10 +461,10 @@ pub fn render_bottom_area(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .child(tab_btn("bot_tab_console", "Console", BottomTab::Console))
+                .child(tab_btn("bot_tab_assets", "Content Browser", BottomTab::Assets))
+                .child(tab_btn("bot_tab_console", "Output Log", BottomTab::Console))
                 .child(tab_btn("bot_tab_profiler", "Profiler", BottomTab::Profiler))
-                .child(tab_btn("bot_tab_plugins", "Plugins", BottomTab::Plugins))
-                .child(tab_btn("bot_tab_assets", "Assets", BottomTab::Assets)),
+                .child(tab_btn("bot_tab_plugins", "Plugins", BottomTab::Plugins)),
         )
         .child(tab_content);
 
@@ -526,7 +526,7 @@ pub fn render_bottom_area(
             div()
                 .text_color(rgb(theme::TEXT_DIM))
                 .whitespace_nowrap()
-                .child("GPUI 0.3.0 • Rust 1.101.0"),
+                .child("09-rust-engine v0.7.0 • GPUI 0.3.0 • DX12 Zero-Copy"),
         );
 
     div()

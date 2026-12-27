@@ -15,7 +15,7 @@ exclude = ["editor"]
 
 [workspace.package]
 edition = "2024"
-version = "0.1.0"
+version = "0.7.0"
 
 [workspace.dependencies]
 bevy_ecs = { version = "0.20.1", default-features = false, features = ["std", "multi_threaded", "bevy_reflect", "async_executor", "backtrace", "serialize"] }

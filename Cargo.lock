@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "engine_host"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "engine_ipc",
  "engine_render_sdk",
@@ -553,14 +553,14 @@ dependencies = [
 
 [[package]]
 name = "engine_ipc"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "engine_render_sdk"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "bytemuck",
  "engine_ipc",
@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "engine_sdk"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "bevy_ecs",
  "bevy_reflect",
@@ -1411,7 +1411,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plugin_logic"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "bevy_ecs",
  "bevy_reflect",
@@ -1420,14 +1420,14 @@ dependencies = [
 
 [[package]]
 name = "plugin_mock_audio"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "engine_sdk",
 ]
 
 [[package]]
 name = "plugin_physics"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "engine_sdk",
  "rapier3d",
@@ -1435,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "plugin_render"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "bytemuck",
  "engine_render_sdk",
@@ -1444,7 +1444,7 @@ dependencies = [
 
 [[package]]
 name = "plugin_spatial_audio"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "cpal",
  "engine_sdk",

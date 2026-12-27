@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 const APP_NAME: &str = "09 Rust Engine";
 const APP_ID: &str = "09-rust-engine";
-const APP_VERSION: &str = "0.6.0";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const MB_OK: u32 = 0x0000_0000;
@@ -74,7 +74,7 @@ fn create_shortcuts(install_dir: &Path) {
          $sc1.TargetPath = (Join-Path $dir 'editor_gpui.exe'); \
          $sc1.Arguments = '--auto-host'; \
          $sc1.WorkingDirectory = $dir; \
-         $sc1.Description = '09 Rust Engine v0.6.0 Workstation Editor'; \
+         $sc1.Description = '09 Rust Engine v0.7.0 Workstation Editor'; \
          $sc1.Save(); \
          $sm = Join-Path ([Environment]::GetFolderPath('Programs')) '09 Rust Engine'; \
          New-Item -ItemType Directory -Force -Path $sm | Out-Null; \
@@ -135,7 +135,7 @@ fn main() {
     let title = format!("{APP_NAME} v{APP_VERSION} 安装向导");
 
     let welcome = format!(
-        "欢迎安装 {APP_NAME} v{APP_VERSION}（Phase 6 完整版）\n\n\
+        "欢迎安装 {APP_NAME} v{APP_VERSION}（Phase 7 完整版）\n\n\
          包含组件：\n\
          • engine_host.exe（ADR-005 静态单体引擎，0 外部 DLL 依赖）\n\
          • editor_gpui.exe（双进程 DX12→DX11 零拷贝工作站编辑器）\n\

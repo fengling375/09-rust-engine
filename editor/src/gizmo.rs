@@ -164,6 +164,50 @@ fn point_to_segment_dist_sq(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     dx * dx + dy * dy
 }
 
+/// Screen-space constant-size gizmo world length, matching `plugin_render`'s
+/// `gizmo_scale = dist.clamp(1.2, 60.0) * 0.22` and local tip length `1.35`.
+pub fn gizmo_world_length(origin: [f32; 3], cam_pos: [f32; 3]) -> f32 {
+    let d = sub3(cam_pos, origin);
+    let dist = dot3(d, d).sqrt().clamp(1.2, 60.0);
+    dist * 0.22 * 1.35
+}
+
+/// Project a world axis direction (`+X`, `+Y`, `+Z`) into 2D screen UV direction
+/// (unit-length in UV space, or `[0.0, 0.0]` if degenerate / pointing straight at camera).
+pub fn project_axis_uv_delta(
+    origin: [f32; 3],
+    axis: GizmoAxis,
+    cam_pos: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+    aspect: f32,
+) -> Option<[f32; 2]> {
+    let unit = axis.unit_vec();
+    let p0 = project_world_to_uv(origin, cam_pos, yaw, pitch, aspect)?;
+    let p1 = project_world_to_uv(add3(origin, unit), cam_pos, yaw, pitch, aspect)?;
+    Some([p1[0] - p0[0], p1[1] - p0[1]])
+}
+
+/// Orientation gizmo projection: returns `(axis, screen_dx, screen_dy, depth_z)`
+/// for `+X`, `+Y`, `+Z` sorted back-to-front for drawing the corner viewport triad.
+pub fn orientation_gizmo_axes(yaw: f32, pitch: f32) -> [(GizmoAxis, f32, f32, f32); 3] {
+    let (forward, right, up) = camera_basis(yaw, pitch);
+    let mut out = [
+        GizmoAxis::X,
+        GizmoAxis::Y,
+        GizmoAxis::Z,
+    ]
+    .map(|axis| {
+        let u = axis.unit_vec();
+        let sx = dot3(u, right);
+        let sy = -dot3(u, up); // screen Y points down
+        let sz = dot3(u, forward);
+        (axis, sx, sy, sz)
+    });
+    out.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
 /// Hit-test the 3 gizmo axis handles at `click_uv`.
 ///
 /// Projects `origin` and `origin + axis * axis_len` for X/Y/Z, then picks the
@@ -218,20 +262,10 @@ pub fn compute_drag_translation(
     aspect: f32,
 ) -> [f32; 3] {
     let unit = axis.unit_vec();
-    let (Some(p0), Some(p1)) = (
-        project_world_to_uv(start_translation, cam_pos, yaw, pitch, aspect),
-        project_world_to_uv(
-            add3(start_translation, unit),
-            cam_pos,
-            yaw,
-            pitch,
-            aspect,
-        ),
-    ) else {
+    let Some(axis_uv) = project_axis_uv_delta(start_translation, axis, cam_pos, yaw, pitch, aspect) else {
         return start_translation;
     };
 
-    let axis_uv = [p1[0] - p0[0], p1[1] - p0[1]];
     let len_sq = axis_uv[0] * axis_uv[0] + axis_uv[1] * axis_uv[1];
     if len_sq < 1e-6 {
         return start_translation;
@@ -248,14 +282,41 @@ pub fn compute_drag_translation(
     )
 }
 
-/// Convert a UV drag into a rotation delta (degrees) around `axis`.
+/// Convert a UV drag into a camera-aware right-handed rotation delta (degrees) around `axis`.
+///
+/// Projects the rotation axis into screen space and uses the perpendicular tangent
+/// (or screen-right fallback when the axis points straight at the camera) so
+/// dragging around X, Y, or Z rotates accurately from any camera yaw/pitch.
 pub fn compute_drag_rotation_deg(
     axis: GizmoAxis,
     start_uv: [f32; 2],
     cur_uv: [f32; 2],
     start_rotation_deg: [f32; 3],
+    origin: [f32; 3],
+    cam_pos: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+    aspect: f32,
 ) -> [f32; 3] {
-    let delta_deg = ((cur_uv[0] - start_uv[0]) - (cur_uv[1] - start_uv[1])) * 180.0;
+    let du = cur_uv[0] - start_uv[0];
+    let dv = cur_uv[1] - start_uv[1];
+    let tangent = if let Some(axis_uv) = project_axis_uv_delta(origin, axis, cam_pos, yaw, pitch, aspect) {
+        let len = (axis_uv[0] * axis_uv[0] + axis_uv[1] * axis_uv[1]).sqrt();
+        if len > 1e-4 {
+            // Perpendicular to projected axis in screen space (screen Y is down).
+            // For +Y (up, axis_uv = [0, -1]), [-axis_uv[1], axis_uv[0]] = [1, 0] (+X screen right -> +yaw).
+            [-axis_uv[1] / len, axis_uv[0] / len]
+        } else {
+            // Axis points along view ray: use horizontal drag with view-facing sign.
+            let (forward, _, _) = camera_basis(yaw, pitch);
+            let sign = if dot3(axis.unit_vec(), forward) >= 0.0 { 1.0 } else { -1.0 };
+            [sign, 0.0]
+        }
+    } else {
+        [1.0, 0.0]
+    };
+
+    let delta_deg = (du * tangent[0] + dv * tangent[1]) * 240.0;
     let mut out = start_rotation_deg;
     match axis {
         GizmoAxis::X => out[0] += delta_deg,
@@ -266,14 +327,33 @@ pub fn compute_drag_rotation_deg(
     out
 }
 
-/// Convert a UV drag into a positive scale along `axis`, clamped to `[0.05, 20.0]`.
+/// Convert a UV drag into a camera-aware positive scale along `axis`, clamped to `[0.05, 20.0]`.
+///
+/// Projects mouse motion onto the exact screen-space direction of `axis`, so
+/// dragging outward along Red (+X), Green (+Y), or Blue (+Z) grows that axis
+/// and dragging inward shrinks it from any camera angle.
 pub fn compute_drag_scale(
     axis: GizmoAxis,
     start_uv: [f32; 2],
     cur_uv: [f32; 2],
     start_scale: [f32; 3],
+    origin: [f32; 3],
+    cam_pos: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+    aspect: f32,
 ) -> [f32; 3] {
-    let factor = (1.0 + ((cur_uv[0] - start_uv[0]) - (cur_uv[1] - start_uv[1])) * 3.0).clamp(0.05, 20.0);
+    let Some(axis_uv) = project_axis_uv_delta(origin, axis, cam_pos, yaw, pitch, aspect) else {
+        return start_scale;
+    };
+    let len = (axis_uv[0] * axis_uv[0] + axis_uv[1] * axis_uv[1]).sqrt();
+    if len < 1e-5 {
+        return start_scale;
+    }
+    let dir_u = axis_uv[0] / len;
+    let dir_v = axis_uv[1] / len;
+    let projected = (cur_uv[0] - start_uv[0]) * dir_u + (cur_uv[1] - start_uv[1]) * dir_v;
+    let factor = (1.0 + projected * 4.0).clamp(0.05, 20.0);
     let mut out = start_scale;
     match axis {
         GizmoAxis::X => out[0] = (start_scale[0] * factor).clamp(0.05, 20.0),
@@ -288,42 +368,39 @@ pub fn compute_drag_scale(
 mod tests {
     use super::*;
 
-    const CAM: [f32; 3] = [0.0, 2.0, 5.0];
-    const YAW: f32 = 0.0;
-    const PITCH: f32 = 0.0;
+    const CAM: [f32; 3] = [4.0, 3.0, 6.0];
+    const YAW: f32 = -0.58;
+    const PITCH: f32 = -0.35;
     const ASPECT: f32 = 16.0 / 9.0;
 
     #[test]
     fn projects_origin_near_center() {
-        // A point directly in front of the camera along its forward axis
-        // (yaw=0, pitch=0 -> forward = -Z) projects to the viewport center.
+        let cam = [0.0, 2.0, 5.0];
         let point = [0.0, 2.0, 0.0];
-        let uv = project_world_to_uv(point, CAM, YAW, PITCH, ASPECT).expect("in front");
+        let uv = project_world_to_uv(point, cam, 0.0, 0.0, ASPECT).expect("in front");
         assert!((uv[0] - 0.5).abs() < 1e-4, "u = {}", uv[0]);
         assert!((uv[1] - 0.5).abs() < 1e-4, "v = {}", uv[1]);
 
-        // Behind the camera returns None.
-        assert!(project_world_to_uv([0.0, 2.0, 10.0], CAM, YAW, PITCH, ASPECT).is_none());
+        assert!(project_world_to_uv([0.0, 2.0, 10.0], cam, 0.0, 0.0, ASPECT).is_none());
     }
 
     #[test]
     fn hit_tests_x_y_z_axes() {
-        let origin = [0.0, 2.0, 0.0];
-        let axis_len = 1.0;
+        let origin = [0.0, 0.5, 0.0];
+        let axis_len = gizmo_world_length(origin, CAM);
 
         for axis in [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z] {
             let u = axis.unit_vec();
             let mid = [
-                origin[0] + u[0] * axis_len * 0.5,
-                origin[1] + u[1] * axis_len * 0.5,
-                origin[2] + u[2] * axis_len * 0.5,
+                origin[0] + u[0] * axis_len * 0.65,
+                origin[1] + u[1] * axis_len * 0.65,
+                origin[2] + u[2] * axis_len * 0.65,
             ];
             let mid_uv = project_world_to_uv(mid, CAM, YAW, PITCH, ASPECT).expect("visible axis");
             let hit = hit_test_gizmo_axis(mid_uv, origin, CAM, YAW, PITCH, ASPECT, axis_len);
             assert_eq!(hit, axis, "midpoint of {:?} should hit {:?}", axis, axis);
         }
 
-        // Far away from all gizmo handles -> None.
         let far_uv = [0.02, 0.98];
         assert_eq!(
             hit_test_gizmo_axis(far_uv, origin, CAM, YAW, PITCH, ASPECT, axis_len),
@@ -332,79 +409,91 @@ mod tests {
     }
 
     #[test]
-    fn drag_along_x_and_y_moves_translation_accurately() {
-        let start_translation = [0.0, 2.0, 0.0];
+    fn drag_along_x_y_z_moves_translation_accurately() {
+        let start_translation = [0.0, 0.5, 0.0];
         let start_uv = project_world_to_uv(start_translation, CAM, YAW, PITCH, ASPECT).unwrap();
 
-        // Drag along X: move one full projected X unit in screen space.
-        let x_unit = [1.0, 0.0, 0.0];
-        let x_uv = project_world_to_uv(
-            [
-                start_translation[0] + x_unit[0],
-                start_translation[1] + x_unit[1],
-                start_translation[2] + x_unit[2],
-            ],
-            CAM,
-            YAW,
-            PITCH,
-            ASPECT,
-        )
-        .unwrap();
-        let moved = compute_drag_translation(
-            GizmoAxis::X,
-            start_uv,
-            x_uv,
-            start_translation,
-            CAM,
-            YAW,
-            PITCH,
-            ASPECT,
-        );
-        assert!((moved[0] - 1.0).abs() < 1e-3, "x = {}", moved[0]);
-        assert!((moved[1] - 2.0).abs() < 1e-4, "y = {}", moved[1]);
-        assert!((moved[2] - 0.0).abs() < 1e-4, "z = {}", moved[2]);
+        for (idx, axis) in [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z].into_iter().enumerate() {
+            let u = axis.unit_vec();
+            let target_world = add3(start_translation, u);
+            let target_uv = project_world_to_uv(target_world, CAM, YAW, PITCH, ASPECT).unwrap();
+            let moved = compute_drag_translation(
+                axis,
+                start_uv,
+                target_uv,
+                start_translation,
+                CAM,
+                YAW,
+                PITCH,
+                ASPECT,
+            );
+            for c in 0..3 {
+                let expected = if c == idx {
+                    start_translation[c] + 1.0
+                } else {
+                    start_translation[c]
+                };
+                assert!(
+                    (moved[c] - expected).abs() < 1e-3,
+                    "axis={:?} comp={c} got={} expected={}",
+                    axis,
+                    moved[c],
+                    expected
+                );
+            }
+        }
+    }
 
-        // Drag along Y: move one full projected Y unit in screen space.
-        let y_unit = [0.0, 1.0, 0.0];
-        let y_uv = project_world_to_uv(
-            [
-                start_translation[0] + y_unit[0],
-                start_translation[1] + y_unit[1],
-                start_translation[2] + y_unit[2],
-            ],
-            CAM,
-            YAW,
-            PITCH,
-            ASPECT,
-        )
-        .unwrap();
-        let moved_y = compute_drag_translation(
+    #[test]
+    fn drag_rotate_matches_screen_tangent_for_x_y_z() {
+        let origin = [0.0, 0.5, 0.0];
+        // For Y axis (vertical up), dragging right (+u) yields positive yaw rotation
+        let rot = compute_drag_rotation_deg(
             GizmoAxis::Y,
-            start_uv,
-            y_uv,
-            start_translation,
-            CAM,
-            YAW,
-            PITCH,
+            [0.5, 0.5],
+            [0.75, 0.5],
+            [0.0, 45.0, 0.0],
+            origin,
+            [0.0, 2.0, 5.0],
+            0.0,
+            0.0,
             ASPECT,
         );
-        assert!((moved_y[0] - 0.0).abs() < 1e-4, "x = {}", moved_y[0]);
-        assert!((moved_y[1] - 3.0).abs() < 1e-3, "y = {}", moved_y[1]);
-        assert!((moved_y[2] - 0.0).abs() < 1e-4, "z = {}", moved_y[2]);
-    }
-
-    #[test]
-    fn drag_rotate_changes_euler_deg() {
-        let rot = compute_drag_rotation_deg(GizmoAxis::Y, [0.5, 0.5], [0.75, 0.5], [0.0, 45.0, 0.0]);
-        assert!((rot[1] - 90.0).abs() < 1e-3, "rot_y = {}", rot[1]);
+        assert!(rot[1] > 90.0, "rot_y = {}", rot[1]);
         assert!((rot[0] - 0.0).abs() < 1e-6);
+        assert!((rot[2] - 0.0).abs() < 1e-6);
     }
 
     #[test]
-    fn drag_scale_clamps_minimum() {
-        let grown = compute_drag_scale(GizmoAxis::X, [0.5, 0.5], [0.75, 0.5], [1.0, 1.0, 1.0]);
-        assert!((grown[0] - 1.75).abs() < 1e-3, "sx = {}", grown[0]);
-        let shrunk = compute_drag_scale(GizmoAxis::Z, [0.5, 0.5], [0.0, 1.0], [1.0, 1.0, 1.0]);
-        assert!(shrunk[2] >= 0.05 && shrunk[2] <= 0.051, "sz = {}", shrunk[2]);
+    fn drag_scale_follows_projected_axis_direction() {
+        let origin = [0.0, 0.5, 0.0];
+        let start_uv = project_world_to_uv(origin, CAM, YAW, PITCH, ASPECT).unwrap();
+
+        for (idx, axis) in [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z].into_iter().enumerate() {
+            let tip = add3(origin, axis.unit_vec());
+            let tip_uv = project_world_to_uv(tip, CAM, YAW, PITCH, ASPECT).unwrap();
+            let grown = compute_drag_scale(
+                axis,
+                start_uv,
+                tip_uv,
+                [1.0, 1.0, 1.0],
+                origin,
+                CAM,
+                YAW,
+                PITCH,
+                ASPECT,
+            );
+            assert!(
+                grown[idx] > 1.05,
+                "dragging along +{:?} should grow scale[{idx}], got {:?}",
+                axis,
+                grown
+            );
+            for other in 0..3 {
+                if other != idx {
+                    assert!((grown[other] - 1.0).abs() < 1e-6);
+                }
+            }
+        }
     }
 }

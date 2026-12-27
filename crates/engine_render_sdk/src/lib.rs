@@ -719,13 +719,13 @@ impl Default for SceneRenderParams {
     fn default() -> Self {
         Self {
             hero_translation: [0.0, 0.0, 0.0],
-            hero_rotation_rad: [0.0, 45.0_f32.to_radians(), 0.0],
+            hero_rotation_rad: [0.0, 0.0, 0.0],
             hero_scale: [1.0, 1.0, 1.0],
-            hero_visible: true,
-            hero_base_color: [1.0, 1.0, 1.0],
-            hero_metallic: 0.25,
-            hero_roughness: 0.32,
-            grid_translation: [0.0, -1.05, 0.0],
+            hero_visible: false,
+            hero_base_color: [0.78, 0.80, 0.84],
+            hero_metallic: 0.18,
+            hero_roughness: 0.38,
+            grid_translation: [0.0, 0.0, 0.0],
             grid_scale: [1.0, 1.0, 1.0],
             grid_visible: true,
             turntable_offset_rad: 0.0,
@@ -748,13 +748,13 @@ impl Default for SceneRenderParams {
             selected_box_center: [0.0, 0.0, 0.0],
             selected_box_rotation_rad: [0.0, 0.0, 0.0],
             selected_box_scale: [1.0, 1.0, 1.0],
-            exposure: 1.0,
-            bloom_intensity: 0.18,
-            vignette_strength: 0.15,
-            fog_density: 0.012,
-            fog_color: [0.14, 0.18, 0.24],
+            exposure: 1.05,
+            bloom_intensity: 0.14,
+            vignette_strength: 0.10,
+            fog_density: 0.005,
+            fog_color: [0.54, 0.66, 0.78],
             fxaa_enabled: true,
-            ibl_intensity: 1.0,
+            ibl_intensity: 1.15,
             env_hdr_active: false,
         }
     }
@@ -764,6 +764,7 @@ impl Default for SceneRenderParams {
 #[derive(Resource, Debug, Clone)]
 pub struct CameraState {
     pub position: Vec3,
+    pub orbit_target: Vec3,
     pub yaw: f32,
     pub pitch: f32,
     pub rotation_angle: f32,
@@ -774,10 +775,12 @@ pub struct CameraState {
 
 impl Default for CameraState {
     fn default() -> Self {
+        // Standard UE5 / Unity / Godot 3/4 lit perspective framing looking at origin
         Self {
-            position: Vec3::new(0.0, 1.35, 3.8),
-            yaw: 0.0,
-            pitch: -0.28,
+            position: Vec3::new(4.8, 3.4, 6.4),
+            orbit_target: Vec3::new(0.0, 0.5, 0.0),
+            yaw: -0.6435,
+            pitch: -0.35,
             rotation_angle: 0.0,
             active_keys_mask: 0,
             left_clicks_received: 0,
@@ -790,22 +793,75 @@ impl CameraState {
     #[inline(never)]
     pub fn step(&mut self, dt: f32) {
         self.rotation_angle = (self.rotation_angle + dt * 0.9) % std::f32::consts::TAU;
-        let speed = 2.6 * dt;
+        let speed = 3.2 * dt;
         let forward = Vec3::new(self.yaw.sin(), 0.0, -self.yaw.cos());
         let right = Vec3::new(self.yaw.cos(), 0.0, self.yaw.sin());
+        let mut delta = Vec3::ZERO;
         if self.active_keys_mask & engine_ipc::KEY_W != 0 {
-            self.position += forward * speed;
+            delta += forward * speed;
         }
         if self.active_keys_mask & engine_ipc::KEY_S != 0 {
-            self.position -= forward * speed;
+            delta -= forward * speed;
         }
         if self.active_keys_mask & engine_ipc::KEY_D != 0 {
-            self.position += right * speed;
+            delta += right * speed;
         }
         if self.active_keys_mask & engine_ipc::KEY_A != 0 {
-            self.position -= right * speed;
+            delta -= right * speed;
+        }
+        if delta.length_squared() > 0.0 {
+            self.position += delta;
+            self.orbit_target += delta;
         }
     }
+
+    #[inline(never)]
+    pub fn focus_on(&mut self, target: Vec3, distance: f32) {
+        self.orbit_target = target;
+        let fwd = Vec3::new(
+            self.yaw.sin() * self.pitch.cos(),
+            self.pitch.sin(),
+            -self.yaw.cos() * self.pitch.cos(),
+        )
+        .normalize_or_zero();
+        let dist = distance.clamp(2.2, 30.0);
+        self.position = target - fwd * dist;
+    }
+
+    #[inline(never)]
+    pub fn apply_preset(&mut self, preset: &str) {
+        let target = self.orbit_target;
+        let dist = (self.position - target).length().clamp(4.0, 20.0);
+        match preset {
+            "top" => {
+                self.yaw = 0.0;
+                self.pitch = -1.48;
+                let fwd = Vec3::new(0.0, self.pitch.sin(), -self.pitch.cos()).normalize_or_zero();
+                self.position = target - fwd * dist;
+            }
+            "front" => {
+                self.yaw = 0.0;
+                self.pitch = -0.05;
+                let fwd = Vec3::new(0.0, self.pitch.sin(), -self.pitch.cos()).normalize_or_zero();
+                self.position = target - fwd * dist;
+            }
+            "right" => {
+                self.yaw = -std::f32::consts::FRAC_PI_2;
+                self.pitch = -0.05;
+                let fwd = Vec3::new(
+                    self.yaw.sin() * self.pitch.cos(),
+                    self.pitch.sin(),
+                    -self.yaw.cos() * self.pitch.cos(),
+                )
+                .normalize_or_zero();
+                self.position = target - fwd * dist;
+            }
+            _ => {
+                *self = Self::default();
+            }
+        }
+    }
+
     #[inline(never)]
     pub fn apply_orbit_pan_zoom(
         &mut self,
@@ -831,10 +887,10 @@ impl CameraState {
         let up = right.cross(forward).normalize_or_zero();
 
         if orbit_yaw.abs() > 1e-6 || orbit_pitch.abs() > 1e-6 {
-            let focus = Vec3::ZERO;
-            let dist = (self.position - focus).length().clamp(1.2, 40.0);
+            let focus = self.orbit_target;
+            let dist = (self.position - focus).length().clamp(1.2, 60.0);
             self.yaw += orbit_yaw;
-            self.pitch = (self.pitch + orbit_pitch).clamp(-1.42, 1.42);
+            self.pitch = (self.pitch + orbit_pitch).clamp(-1.48, 1.48);
             let new_fwd = Vec3::new(
                 self.yaw.sin() * self.pitch.cos(),
                 self.pitch.sin(),
@@ -845,11 +901,17 @@ impl CameraState {
         }
 
         if pan_right.abs() > 1e-6 || pan_up.abs() > 1e-6 {
-            self.position += right * pan_right + up * pan_up;
+            let shift = right * pan_right + up * pan_up;
+            self.position += shift;
+            self.orbit_target += shift;
         }
 
         if zoom_delta.abs() > 1e-6 {
-            self.position += forward * zoom_delta;
+            let to_target = self.orbit_target - self.position;
+            let cur_dist = to_target.length();
+            if cur_dist - zoom_delta >= 0.8 {
+                self.position += forward * zoom_delta;
+            }
         }
     }
 }
@@ -1148,34 +1210,35 @@ fn build_studio_mr_rgba8(size: u32) -> Vec<u8> {
 }
 
 fn build_floor_grid_lines() -> Vec<CubeVertex> {
-    let mut verts = Vec::with_capacity(21 * 4);
-    let extent = 5.0_f32;
+    let half_steps: i32 = 24;
     let step = 0.5_f32;
+    let extent = (half_steps as f32) * step;
     let normal = [0.0, 1.0, 0.0];
+    let mut verts = Vec::with_capacity(((half_steps * 2 + 1) as usize) * 4);
 
-    for i in 0..=20 {
-        let coord = -extent + (i as f32) * step;
-        let is_center = i == 10;
+    for i in -half_steps..=half_steps {
+        let coord = (i as f32) * step;
+        let is_center = i == 0;
         let is_major = i % 2 == 0;
 
-        // Line parallel to X axis at z = coord (center Z=0 line is the X axis -> muted red)
+        // Line parallel to X axis at z = coord (center Z=0 line is the X axis -> crisp red)
         let x_line_color = if is_center {
-            [0.55, 0.22, 0.22]
+            [0.86, 0.28, 0.28]
         } else if is_major {
-            [0.20, 0.22, 0.26]
+            [0.34, 0.37, 0.42]
         } else {
-            [0.14, 0.15, 0.18]
+            [0.23, 0.25, 0.29]
         };
         verts.push(CubeVertex::new_static([-extent, 0.0, coord], normal, x_line_color, [0.0, 0.0]));
         verts.push(CubeVertex::new_static([extent, 0.0, coord], normal, x_line_color, [0.0, 0.0]));
 
-        // Line parallel to Z axis at x = coord (center X=0 line is the Z axis -> muted steel-blue)
+        // Line parallel to Z axis at x = coord (center X=0 line is the Z axis -> crisp blue)
         let z_line_color = if is_center {
-            [0.24, 0.44, 0.65]
+            [0.28, 0.56, 0.92]
         } else if is_major {
-            [0.20, 0.22, 0.26]
+            [0.34, 0.37, 0.42]
         } else {
-            [0.14, 0.15, 0.18]
+            [0.23, 0.25, 0.29]
         };
         verts.push(CubeVertex::new_static([coord, 0.0, -extent], normal, z_line_color, [0.0, 0.0]));
         verts.push(CubeVertex::new_static([coord, 0.0, extent], normal, z_line_color, [0.0, 0.0]));
@@ -1184,18 +1247,59 @@ fn build_floor_grid_lines() -> Vec<CubeVertex> {
     verts
 }
 
+/// Screen-space scaled 3D RGB Transform Gizmo (unit length = 1.35 in local gizmo space).
+/// Includes thick multi-strand shafts + 4-barb 3D arrowheads for X (red), Y (green), Z (blue).
 fn build_gizmo_axis_lines() -> Vec<CubeVertex> {
-    let len = 1.15_f32;
+    let len = 1.35_f32;
+    let head_back = 1.08_f32;
+    let head_r = 0.11_f32;
+    let thick = 0.014_f32;
     let normal = [0.0, 1.0, 0.0];
-    let red = [0.96, 0.28, 0.28];
-    let green = [0.28, 0.92, 0.40];
-    let blue = [0.28, 0.60, 0.98];
-    vec![
-        CubeVertex::new_static([0.0, 0.0, 0.0], normal, red, [0.0, 0.0]),
-        CubeVertex::new_static([len, 0.0, 0.0], normal, red, [0.0, 0.0]),
-        CubeVertex::new_static([0.0, 0.0, 0.0], normal, green, [0.0, 0.0]),
-        CubeVertex::new_static([0.0, len, 0.0], normal, green, [0.0, 0.0]),
-        CubeVertex::new_static([0.0, 0.0, 0.0], normal, blue, [0.0, 0.0]),
-        CubeVertex::new_static([0.0, 0.0, len], normal, blue, [0.0, 0.0]),
-    ]
+    let red = [0.98, 0.26, 0.26];
+    let green = [0.24, 0.94, 0.38];
+    let blue = [0.26, 0.58, 0.99];
+
+    let mut verts = Vec::with_capacity(96);
+    let mut push_seg = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+        verts.push(CubeVertex::new_static(a, normal, c, [0.0, 0.0]));
+        verts.push(CubeVertex::new_static(b, normal, c, [0.0, 0.0]));
+    };
+
+    // +X axis (Red): shaft + offset strands + 4-barb arrowhead
+    for &(oy, oz) in &[(0.0, 0.0), (thick, 0.0), (-thick, 0.0), (0.0, thick), (0.0, -thick)] {
+        push_seg([0.0, oy, oz], [len, oy, oz], red);
+    }
+    for &(by, bz) in &[(head_r, 0.0), (-head_r, 0.0), (0.0, head_r), (0.0, -head_r)] {
+        push_seg([len, 0.0, 0.0], [head_back, by, bz], red);
+    }
+    push_seg([head_back, head_r, 0.0], [head_back, 0.0, head_r], red);
+    push_seg([head_back, 0.0, head_r], [head_back, -head_r, 0.0], red);
+    push_seg([head_back, -head_r, 0.0], [head_back, 0.0, -head_r], red);
+    push_seg([head_back, 0.0, -head_r], [head_back, head_r, 0.0], red);
+
+    // +Y axis (Green): shaft + offset strands + 4-barb arrowhead
+    for &(ox, oz) in &[(0.0, 0.0), (thick, 0.0), (-thick, 0.0), (0.0, thick), (0.0, -thick)] {
+        push_seg([ox, 0.0, oz], [ox, len, oz], green);
+    }
+    for &(bx, bz) in &[(head_r, 0.0), (-head_r, 0.0), (0.0, head_r), (0.0, -head_r)] {
+        push_seg([0.0, len, 0.0], [bx, head_back, bz], green);
+    }
+    push_seg([head_r, head_back, 0.0], [0.0, head_back, head_r], green);
+    push_seg([0.0, head_back, head_r], [-head_r, head_back, 0.0], green);
+    push_seg([-head_r, head_back, 0.0], [0.0, head_back, -head_r], green);
+    push_seg([0.0, head_back, -head_r], [head_r, head_back, 0.0], green);
+
+    // +Z axis (Blue): shaft + offset strands + 4-barb arrowhead
+    for &(ox, oy) in &[(0.0, 0.0), (thick, 0.0), (-thick, 0.0), (0.0, thick), (0.0, -thick)] {
+        push_seg([ox, oy, 0.0], [ox, oy, len], blue);
+    }
+    for &(bx, by) in &[(head_r, 0.0), (-head_r, 0.0), (0.0, head_r), (0.0, -head_r)] {
+        push_seg([0.0, 0.0, len], [bx, by, head_back], blue);
+    }
+    push_seg([head_r, 0.0, head_back], [0.0, head_r, head_back], blue);
+    push_seg([0.0, head_r, head_back], [-head_r, 0.0, head_back], blue);
+    push_seg([-head_r, 0.0, head_back], [0.0, -head_r, head_back], blue);
+    push_seg([0.0, -head_r, head_back], [head_r, 0.0, head_back], blue);
+
+    verts
 }

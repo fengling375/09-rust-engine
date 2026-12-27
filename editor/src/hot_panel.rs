@@ -59,11 +59,10 @@ fn render_inspector_panel_inner(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) 
     scroll = scroll.child(render_animation_section(snap, tx));
 
     div()
-        .w(px(296.0))
-        .h_full()
+        .w_full()
+        .flex_1()
+        .min_h_0()
         .bg(rgb(theme::BG_PANEL))
-        .border_l_1()
-        .border_color(rgb(theme::BORDER_HAIRLINE))
         .flex()
         .flex_col()
         .font_family(theme::UI_FONT)
@@ -90,7 +89,7 @@ fn render_inspector_panel_inner(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) 
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme::TEXT_MUTED))
                                 .whitespace_nowrap()
-                                .child("INSPECTOR"),
+                                .child("DETAILS"),
                         )
                         .child(
                             div()

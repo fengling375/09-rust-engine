@@ -241,10 +241,10 @@ pub fn render_outliner_panel(
     let bg_sim_count = total.saturating_sub(snap.scene.featured_entities.len());
 
     div()
-        .w(px(236.0))
-        .h_full()
+        .w_full()
+        .h(px(228.0))
         .bg(rgb(theme::BG_PANEL))
-        .border_r_1()
+        .border_b_1()
         .border_color(rgb(theme::BORDER_HAIRLINE))
         .flex()
         .flex_col()
@@ -264,7 +264,7 @@ pub fn render_outliner_panel(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_MUTED))
                         .whitespace_nowrap()
-                        .child("SCENE OUTLINER"),
+                        .child("WORLD OUTLINER"),
                 )
                 .child(
                     div()

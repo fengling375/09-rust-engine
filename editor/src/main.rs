@@ -6,11 +6,15 @@ mod gizmo;
 mod hot_panel;
 mod ipc_client;
 mod outliner_panel;
+mod place_actors_panel;
+mod project_hub;
+mod project_manifest;
 mod theme;
 mod undo;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::env;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -18,9 +22,8 @@ use bottom_panel::BottomTab;
 use engine_ipc::{EditorRequest, FieldValueDto, KEY_A, KEY_D, KEY_S, KEY_W};
 use gizmo::{
     GizmoAxis, GizmoDragState, compute_drag_rotation_deg, compute_drag_scale,
-    compute_drag_translation, hit_test_gizmo_axis,
+    compute_drag_translation, gizmo_world_length, hit_test_gizmo_axis, orientation_gizmo_axes,
 };
-use undo::{UndoEntry, UndoStack};
 use gpui::{
     App, AppContext, Bounds, Context, ExternalSharedTexture, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
@@ -30,6 +33,18 @@ use gpui::{
 };
 use ipc_client::IpcClient;
 use outliner_panel::OutlinerFilter;
+use project_hub::{HubAction, ProjectHubState};
+use project_manifest::{
+    ActiveProject, ProjectTemplate, create_project_on_disk, open_existing_project,
+    pick_folder_native,
+};
+use undo::{UndoEntry, UndoStack};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppMode {
+    ProjectHub,
+    LevelEditor,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GizmoTool {
@@ -55,6 +70,10 @@ struct EditorCli {
     auto_verify_secs: Option<f32>,
     stress_resize_secs: Option<f32>,
     auto_host: bool,
+    open_project: Option<String>,
+    template: Option<String>,
+    mode: Option<String>,
+    spawn_cube: bool,
     width: f32,
     height: f32,
 }
@@ -62,28 +81,24 @@ struct EditorCli {
 impl EditorCli {
     fn parse() -> Self {
         let args: Vec<String> = env::args().collect();
-        let pipe_name = args
-            .windows(2)
-            .find(|w| w[0] == "--pipe")
-            .map(|w| w[1].clone());
-        let auto_verify_secs = args
-            .windows(2)
-            .find(|w| w[0] == "--auto-verify")
-            .and_then(|w| w[1].parse::<f32>().ok());
-        let stress_resize_secs = args
-            .windows(2)
-            .find(|w| w[0] == "--stress-resize")
-            .and_then(|w| w[1].parse::<f32>().ok());
+        let arg_val = |flag: &str| {
+            args.windows(2)
+                .find(|w| w[0] == flag)
+                .map(|w| w[1].clone())
+        };
+        let pipe_name = arg_val("--pipe");
+        let auto_verify_secs = arg_val("--auto-verify").and_then(|v| v.parse::<f32>().ok());
+        let stress_resize_secs = arg_val("--stress-resize").and_then(|v| v.parse::<f32>().ok());
         let auto_host = args.iter().any(|a| a == "--auto-host");
-        let width = args
-            .windows(2)
-            .find(|w| w[0] == "--width")
-            .and_then(|w| w[1].parse::<f32>().ok())
+        let open_project = arg_val("--open-project");
+        let template = arg_val("--template");
+        let mode = arg_val("--mode");
+        let spawn_cube = args.iter().any(|a| a == "--spawn-cube");
+        let width = arg_val("--width")
+            .and_then(|v| v.parse::<f32>().ok())
             .unwrap_or(1440.0);
-        let height = args
-            .windows(2)
-            .find(|w| w[0] == "--height")
-            .and_then(|w| w[1].parse::<f32>().ok())
+        let height = arg_val("--height")
+            .and_then(|v| v.parse::<f32>().ok())
             .unwrap_or(900.0);
 
         Self {
@@ -91,6 +106,10 @@ impl EditorCli {
             auto_verify_secs,
             stress_resize_secs,
             auto_host,
+            open_project,
+            template,
+            mode,
+            spawn_cube,
             width,
             height,
         }
@@ -147,6 +166,12 @@ fn spawn_packaged_engine_host() -> HostChildGuard {
 struct EditorViewportApp {
     ipc: IpcClient,
     focus_handle: FocusHandle,
+    mode: AppMode,
+    hub: ProjectHubState,
+    pending_hub_actions: Rc<RefCell<Vec<HubAction>>>,
+    active_project: Option<ActiveProject>,
+    show_place_actors: bool,
+    camera_preset: &'static str,
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     last_sent_size: (u32, u32),
     resize_events: u64,
@@ -161,7 +186,6 @@ struct EditorViewportApp {
     spawn_counter: u32,
     last_mouse_pos: Option<Point<Pixels>>,
     local_clicks: u64,
-    show_dropdown: bool,
     debug_overlay: bool,
     active_tool: GizmoTool,
     outliner_filter: Rc<Cell<OutlinerFilter>>,
@@ -181,14 +205,63 @@ struct EditorViewportApp {
     stress_resize_secs: Option<f32>,
     last_stress_resize_at: Instant,
     stress_step: usize,
+    pending_spawn_cube: bool,
 }
 
 impl EditorViewportApp {
     fn new(cli: &EditorCli, cx: &mut Context<Self>) -> Self {
         let now = Instant::now();
+        let ipc = IpcClient::connect(cli.pipe_name.clone());
+        let mut hub = ProjectHubState::new();
+        let mut active_project = None;
+
+        let initial_mode = if let Some(ref m) = cli.mode {
+            if m.eq_ignore_ascii_case("editor") {
+                AppMode::LevelEditor
+            } else {
+                AppMode::ProjectHub
+            }
+        } else if cli.open_project.is_some()
+            || cli.template.is_some()
+            || cli.auto_verify_secs.is_some()
+            || cli.stress_resize_secs.is_some()
+            || cli.spawn_cube
+        {
+            AppMode::LevelEditor
+        } else {
+            AppMode::ProjectHub
+        };
+
+        if let Some(ref proj_path) = cli.open_project {
+            if let Ok(proj) = open_existing_project(&PathBuf::from(proj_path)) {
+                hub.recent.record(&proj);
+                if proj.scene_path.exists() {
+                    ipc.send(EditorRequest::LoadScene {
+                        path: proj.scene_path.to_string_lossy().to_string(),
+                    });
+                } else {
+                    ipc.send(EditorRequest::LoadTemplateScene {
+                        template: proj.template.id().to_string(),
+                    });
+                }
+                active_project = Some(proj);
+            }
+        } else if let Some(ref tpl_id) = cli.template {
+            let tpl = ProjectTemplate::from_id(tpl_id);
+            ipc.send(EditorRequest::LoadTemplateScene {
+                template: tpl.id().to_string(),
+            });
+        }
+
         Self {
-            ipc: IpcClient::connect(cli.pipe_name.clone()),
+            ipc,
             focus_handle: cx.focus_handle(),
+            mode: initial_mode,
+            hub,
+            pending_hub_actions: Rc::new(RefCell::new(Vec::new())),
+            active_project,
+            show_place_actors: true,
+            camera_preset: "Perspective",
             viewport_bounds: Rc::new(Cell::new(Bounds::default())),
             last_sent_size: (0, 0),
             resize_events: 0,
@@ -203,11 +276,10 @@ impl EditorViewportApp {
             spawn_counter: 0,
             last_mouse_pos: None,
             local_clicks: 0,
-            show_dropdown: false,
             debug_overlay: true,
             active_tool: GizmoTool::Move,
             outliner_filter: Rc::new(Cell::new(OutlinerFilter::All)),
-            bottom_tab: Rc::new(Cell::new(BottomTab::Console)),
+            bottom_tab: Rc::new(Cell::new(BottomTab::Assets)),
             started_at: now,
             steady_start_at: None,
             steady_start_frames: 0,
@@ -223,7 +295,93 @@ impl EditorViewportApp {
             stress_resize_secs: cli.stress_resize_secs,
             last_stress_resize_at: now,
             stress_step: 0,
+            pending_spawn_cube: cli.spawn_cube,
         }
+    }
+
+    fn enter_project(&mut self, proj: ActiveProject) {
+        self.hub.recent.record(&proj);
+        if proj.scene_path.exists() {
+            self.ipc.send(EditorRequest::LoadScene {
+                path: proj.scene_path.to_string_lossy().to_string(),
+            });
+        } else {
+            self.ipc.send(EditorRequest::LoadTemplateScene {
+                template: proj.template.id().to_string(),
+            });
+        }
+        self.active_project = Some(proj);
+        self.hub.error_message = None;
+        self.mode = AppMode::LevelEditor;
+        self.last_sent_size = (0, 0);
+    }
+
+    fn drain_hub_actions(&mut self) {
+        let actions: Vec<HubAction> = self.pending_hub_actions.borrow_mut().drain(..).collect();
+        for action in actions {
+            match action {
+                HubAction::SelectTemplate(tpl) => {
+                    self.hub.selected_template = tpl;
+                    self.hub.error_message = None;
+                }
+                HubAction::SetPresetName(name) => {
+                    self.hub.project_name = name;
+                    self.hub.error_message = None;
+                }
+                HubAction::BrowseLocation => {
+                    if let Some(dir) = pick_folder_native(&self.hub.project_location) {
+                        self.hub.project_location = dir;
+                    }
+                }
+                HubAction::OpenExistingDialog => {
+                    if let Some(dir) = pick_folder_native(&self.hub.project_location) {
+                        match open_existing_project(&PathBuf::from(&dir)) {
+                            Ok(proj) => self.enter_project(proj),
+                            Err(err) => self.hub.error_message = Some(err),
+                        }
+                    }
+                }
+                HubAction::OpenRecent(path) => {
+                    match open_existing_project(&PathBuf::from(&path)) {
+                        Ok(proj) => self.enter_project(proj),
+                        Err(err) => self.hub.error_message = Some(err),
+                    }
+                }
+                HubAction::RemoveRecent(path) => {
+                    self.hub.recent.remove(&path);
+                }
+                HubAction::CreateProject => {
+                    match create_project_on_disk(
+                        &self.hub.project_location,
+                        &self.hub.project_name,
+                        self.hub.selected_template,
+                    ) {
+                        Ok(proj) => {
+                            let scene_path = proj.scene_path.to_string_lossy().to_string();
+                            self.enter_project(proj);
+                            // Persist initial scene manifest right after loading template.
+                            self.ipc.send(EditorRequest::SaveScene { path: scene_path });
+                        }
+                        Err(err) => self.hub.error_message = Some(err),
+                    }
+                }
+                HubAction::QuickLaunchEmpty => {
+                    self.ipc.send(EditorRequest::LoadTemplateScene {
+                        template: ProjectTemplate::Empty3D.id().to_string(),
+                    });
+                    self.active_project = None;
+                    self.mode = AppMode::LevelEditor;
+                    self.last_sent_size = (0, 0);
+                }
+            }
+        }
+    }
+
+    fn current_scene_save_path(&self) -> String {
+        self.active_project
+            .as_ref()
+            .map(|p| p.scene_path.to_string_lossy().to_string())
+            .unwrap_or_else(|| "assets/scene_saved.ron".to_string())
     }
 
     fn key_bit(key: &str) -> u32 {
@@ -257,8 +415,40 @@ impl EditorViewportApp {
         }
     }
 
+    fn on_hub_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = ev.keystroke.key.as_str();
+        if key == "backspace" {
+            self.hub.project_name.pop();
+            cx.stop_propagation();
+            return;
+        }
+        if key == "enter" {
+            self.pending_hub_actions
+                .borrow_mut()
+                .push(HubAction::CreateProject);
+            cx.stop_propagation();
+            return;
+        }
+        if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt {
+            if let Some(ref ch) = ev.keystroke.key_char {
+                for c in ch.chars() {
+                    if (c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ')
+                        && self.hub.project_name.len() < 40
+                    {
+                        self.hub.project_name.push(c);
+                    }
+                }
+                cx.stop_propagation();
+            }
+        }
+    }
+
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        // Ignore OS auto-repeat (`is_held`) per Gate 5 raw key bitmap tracking.
         if ev.is_held {
             return;
         }
@@ -273,7 +463,55 @@ impl EditorViewportApp {
                 cx.stop_propagation();
                 return;
             }
+            if ev.keystroke.key.eq_ignore_ascii_case("s") {
+                let path = self.current_scene_save_path();
+                self.ipc.send(EditorRequest::SaveScene { path });
+                cx.stop_propagation();
+                return;
+            }
         }
+
+        // When RMB is NOT held, Q/W/E/R switch gizmo tools and F focuses selected entity.
+        if !self.rmb_dragging {
+            match ev.keystroke.key.to_ascii_lowercase().as_str() {
+                "q" => {
+                    self.active_tool = GizmoTool::Select;
+                    cx.stop_propagation();
+                    return;
+                }
+                "w" => {
+                    self.active_tool = GizmoTool::Move;
+                    cx.stop_propagation();
+                    return;
+                }
+                "e" => {
+                    self.active_tool = GizmoTool::Rotate;
+                    cx.stop_propagation();
+                    return;
+                }
+                "r" => {
+                    self.active_tool = GizmoTool::Scale;
+                    cx.stop_propagation();
+                    return;
+                }
+                "f" => {
+                    self.ipc.send(EditorRequest::FocusSelected);
+                    cx.stop_propagation();
+                    return;
+                }
+                "delete" | "backspace" => {
+                    let bits = self.ipc.snapshot().scene.selected_entity_bits;
+                    if bits != 0 {
+                        self.ipc
+                            .send(EditorRequest::DespawnEntity { entity_bits: bits });
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         let bit = Self::key_bit(ev.keystroke.key.as_str());
         if bit != 0 {
             self.keys_mask |= bit;
@@ -325,6 +563,15 @@ impl EditorViewportApp {
         None
     }
 
+    fn axis_to_u32(axis: GizmoAxis) -> u32 {
+        match axis {
+            GizmoAxis::X => 1,
+            GizmoAxis::Y => 2,
+            GizmoAxis::Z => 3,
+            GizmoAxis::None => 0,
+        }
+    }
+
     fn on_mouse_down(
         &mut self,
         ev: &MouseDownEvent,
@@ -362,6 +609,7 @@ impl EditorViewportApp {
                     if let Some((entity_bits, origin, rot_deg, scale)) =
                         Self::selected_entity_transform(&snap)
                     {
+                        let axis_len = gizmo_world_length(origin, snap.telemetry.camera_pos);
                         let axis = hit_test_gizmo_axis(
                             [u, v],
                             origin,
@@ -369,7 +617,7 @@ impl EditorViewportApp {
                             snap.telemetry.camera_yaw,
                             snap.telemetry.camera_pitch,
                             aspect,
-                            1.15,
+                            axis_len,
                         );
                         if axis != GizmoAxis::None {
                             let start_val = match self.active_tool {
@@ -385,6 +633,9 @@ impl EditorViewportApp {
                             };
                             self.drag_entity_bits = entity_bits;
                             self.drag_last_translation = start_val;
+                            self.ipc.send(EditorRequest::SetGizmoActiveAxis {
+                                axis: Self::axis_to_u32(axis),
+                            });
                             return;
                         }
                     }
@@ -438,6 +689,8 @@ impl EditorViewportApp {
                             after: FieldValueDto::Vec3(end),
                         });
                     }
+                    self.ipc
+                        .send(EditorRequest::SetGizmoActiveAxis { axis: 0 });
                 }
                 self.gizmo_drag.dragging = false;
                 self.gizmo_drag.active_axis = GizmoAxis::None;
@@ -461,8 +714,7 @@ impl EditorViewportApp {
             let v = ((f32::from(ev.position.y) - f32::from(b.origin.y)) / bh).clamp(0.0, 1.0);
             let aspect = bw / bh;
             let snap = self.ipc.snapshot();
-            let entity_bits = snap.scene.selected_entity_bits;
-            if entity_bits != 0 {
+            if let Some((entity_bits, origin, _, _)) = Self::selected_entity_transform(&snap) {
                 let (field_name, new_val) = match self.active_tool {
                     GizmoTool::Rotate => (
                         "rotation_deg",
@@ -471,6 +723,11 @@ impl EditorViewportApp {
                             self.gizmo_drag.drag_start_uv,
                             [u, v],
                             self.gizmo_drag.start_translation,
+                            origin,
+                            snap.telemetry.camera_pos,
+                            snap.telemetry.camera_yaw,
+                            snap.telemetry.camera_pitch,
+                            aspect,
                         ),
                     ),
                     GizmoTool::Scale => (
@@ -480,6 +737,11 @@ impl EditorViewportApp {
                             self.gizmo_drag.drag_start_uv,
                             [u, v],
                             self.gizmo_drag.start_translation,
+                            origin,
+                            snap.telemetry.camera_pos,
+                            snap.telemetry.camera_yaw,
+                            snap.telemetry.camera_pitch,
+                            aspect,
                         ),
                     ),
                     _ => (
@@ -570,6 +832,8 @@ impl EditorViewportApp {
 
 impl Render for EditorViewportApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drain_hub_actions();
+
         let now = Instant::now();
         let dt = now
             .duration_since(self.last_frame_at)
@@ -602,6 +866,37 @@ impl Render for EditorViewportApp {
             self.zero_frame_draws_after_first += 1;
         }
 
+        if self.pending_spawn_cube && snap.connected && self.unique_engine_frames >= 3 {
+            self.pending_spawn_cube = false;
+            self.ipc.send(EditorRequest::SpawnEntity {
+                name: "TestCube_01".to_string(),
+                kind: "mesh".to_string(),
+                translation: [0.0, 0.6, 0.0],
+            });
+        }
+
+        // Request continuous animation frames for smooth 120 FPS+ presentation.
+        window.request_animation_frame();
+
+        if self.mode == AppMode::ProjectHub {
+            let queue = Rc::clone(&self.pending_hub_actions);
+            let hub_view = project_hub::render_project_hub(&self.hub, move |act| {
+                queue.borrow_mut().push(act);
+            });
+            return div()
+                .id("project_hub_root")
+                .size_full()
+                .track_focus(&self.focus_handle)
+                .on_key_down(cx.listener(Self::on_hub_key_down))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                    }),
+                )
+                .child(hub_view);
+        }
+
         // Sync viewport physical pixel dimensions to engine_host when layout changes.
         let scale = window.scale_factor();
         let vb = self.viewport_bounds.get();
@@ -620,7 +915,7 @@ impl Render for EditorViewportApp {
             });
         }
 
-        // Optional automated Gate 2 continuous resize stress mode.
+        // Automated verification / resize stress modes
         if let Some(stress_secs) = self.stress_resize_secs {
             let elapsed = self.started_at.elapsed().as_secs_f32();
             if self.last_stress_resize_at.elapsed() >= Duration::from_millis(80) {
@@ -705,9 +1000,6 @@ impl Render for EditorViewportApp {
             }
         }
 
-        // Request continuous animation frames for smooth 120 FPS+ zero-copy presentation.
-        window.request_animation_frame();
-
         let shared_surface_el = snap.last_frame.as_ref().map(|f| {
             let ext = ExternalSharedTexture {
                 pid: f.pid,
@@ -720,7 +1012,6 @@ impl Render for EditorViewportApp {
                 width: f.width,
                 height: f.height,
             };
-            // ObjectFit::Fill stretches previous generation smoothly across resize -> zero black frames.
             surface(ext).object_fit(ObjectFit::Fill).size_full()
         });
 
@@ -735,47 +1026,6 @@ impl Render for EditorViewportApp {
         .absolute()
         .top_0()
         .left_0();
-
-        let tool_btn = |id: &'static str, tool: GizmoTool, is_active: bool| {
-            div()
-                .id(id)
-                .h(px(22.0))
-                .px(px(8.0))
-                .flex()
-                .items_center()
-                .rounded(px(4.0))
-                .bg(rgb(if is_active {
-                    theme::ACCENT_STEEL
-                } else {
-                    theme::BG_INPUT
-                }))
-                .border_1()
-                .border_color(rgb(if is_active {
-                    theme::ACCENT_STEEL
-                } else {
-                    theme::BORDER_HAIRLINE
-                }))
-                .hover(|s| {
-                    s.bg(rgb(if is_active {
-                        theme::ACCENT_STEEL
-                    } else {
-                        theme::BG_HOVER
-                    }))
-                })
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(if is_active {
-                    0xFFFFFF
-                } else {
-                    theme::TEXT_MUTED
-                }))
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, _| {
-                    this.active_tool = tool;
-                }))
-                .child(tool.label())
-        };
 
         let action_btn = |id: &'static str, label: &'static str, primary: bool| {
             div()
@@ -823,7 +1073,104 @@ impl Render for EditorViewportApp {
                 .mx(px(2.0))
         };
 
+        let project_title = self
+            .active_project
+            .as_ref()
+            .map(|p| format!("{} — {}", p.name, p.display_scene_rel()))
+            .unwrap_or_else(|| "Unsaved Session — Empty 3D".to_string());
+
+        // Top Menu Bar (aligned with 02_level_editor)
+        let menu_item = |label: &'static str| {
+            div()
+                .px(px(7.0))
+                .h(px(20.0))
+                .rounded(px(3.0))
+                .flex()
+                .items_center()
+                .text_size(px(11.0))
+                .text_color(rgb(theme::TEXT_MUTED))
+                .hover(|s| {
+                    s.bg(rgb(theme::BG_HOVER))
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                })
+                .cursor_pointer()
+                .child(label)
+        };
+
+        let menu_bar = div()
+            .h(px(26.0))
+            .w_full()
+            .bg(rgb(theme::BG_FOOTER))
+            .border_b_1()
+            .border_color(rgb(theme::BORDER_HAIRLINE))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .font_family(theme::UI_FONT)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .rounded(px(3.0))
+                            .bg(rgb(theme::ACCENT_STEEL))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(9.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xFFFFFF))
+                            .mr(px(4.0))
+                            .child("09"),
+                    )
+                    .child(menu_item("File"))
+                    .child(menu_item("Edit"))
+                    .child(menu_item("Create"))
+                    .child(menu_item("Window"))
+                    .child(menu_item("Build"))
+                    .child(menu_item("Help")),
+            )
+            .child(
+                div()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child(project_title),
+            )
+            .child(
+                div()
+                    .id("menu_back_to_hub")
+                    .px(px(8.0))
+                    .h(px(18.0))
+                    .rounded(px(3.0))
+                    .bg(rgb(theme::BG_INPUT))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_HAIRLINE))
+                    .hover(|s| {
+                        s.bg(rgb(theme::BG_HOVER))
+                            .border_color(rgb(theme::ACCENT_STEEL))
+                    })
+                    .flex()
+                    .items_center()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, _| {
+                        this.hub.recent = project_manifest::RecentProjectsStore::load();
+                        this.mode = AppMode::ProjectHub;
+                    }))
+                    .child("← Project Hub"),
+            );
+
+        // Main Toolbar (aligned with 02_level_editor)
         let paused = snap.telemetry.paused;
+        let is_playing = snap.telemetry.is_playing;
         let toolbar = div()
             .h(px(34.0))
             .w_full()
@@ -838,34 +1185,11 @@ impl Render for EditorViewportApp {
             .whitespace_nowrap()
             .font_family(theme::UI_FONT)
             .child(
-                div()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme::TEXT_PRIMARY))
-                    .mr(px(4.0))
-                    .whitespace_nowrap()
-                    .child("RUST ENGINE"),
-            )
-            .child(divider())
-            .child(tool_btn("tool_select", GizmoTool::Select, self.active_tool == GizmoTool::Select))
-            .child(tool_btn("tool_move", GizmoTool::Move, self.active_tool == GizmoTool::Move))
-            .child(tool_btn("tool_rotate", GizmoTool::Rotate, self.active_tool == GizmoTool::Rotate))
-            .child(tool_btn("tool_scale", GizmoTool::Scale, self.active_tool == GizmoTool::Scale))
-            .child(divider())
-            .child(
-                action_btn("btn_play_pause", if paused { "Play" } else { "Pause" }, true).on_click(
-                    cx.listener(move |this, _, _, _| {
-                        let next = !this.ipc.snapshot().telemetry.paused;
-                        this.ipc.send(EditorRequest::SetPaused { paused: next });
-                    }),
-                ),
-            )
-            .child(
-                action_btn("btn_step", "Step", false).on_click(cx.listener(|this, _, _, _| {
-                    this.ipc.send(EditorRequest::StepSingleFrame);
+                action_btn("btn_save_scene", "Save", false).on_click(cx.listener(|this, _, _, _| {
+                    let path = this.current_scene_save_path();
+                    this.ipc.send(EditorRequest::SaveScene { path });
                 })),
             )
-            .child(divider())
             .child(
                 action_btn("btn_undo", "Undo", self.undo_stack.can_undo()).on_click(cx.listener(
                     |this, _, _, _| {
@@ -880,56 +1204,32 @@ impl Render for EditorViewportApp {
                     },
                 )),
             )
+            .child(divider())
             .child(
-                action_btn("btn_spawn", "+Entity", false).on_click(cx.listener(|this, _, _, _| {
+                action_btn("btn_toggle_place", "Place Actors", self.show_place_actors).on_click(
+                    cx.listener(|this, _, _, _| {
+                        this.show_place_actors = !this.show_place_actors;
+                    }),
+                ),
+            )
+            .child(
+                action_btn("btn_spawn_cube", "+ Cube", false).on_click(cx.listener(|this, _, _, _| {
                     this.spawn_counter += 1;
                     let n = this.spawn_counter;
                     this.ipc.send(EditorRequest::SpawnEntity {
-                        name: format!("Entity_{n:02}"),
+                        name: format!("Cube_{n:02}"),
                         kind: "mesh".to_string(),
-                        translation: [(n as f32) * 0.6, 0.5, 0.0],
+                        translation: [((n as f32) - 1.0) * 1.4, 0.5, 0.0],
                     });
                 })),
             )
-            .child(
-                action_btn("btn_spawn_light", "+Light", false).on_click(cx.listener(|this, _, _, _| {
-                    this.spawn_counter += 1;
-                    let n = this.spawn_counter;
-                    this.ipc.send(EditorRequest::SpawnEntity {
-                        name: format!("PointLight_{n:02}"),
-                        kind: "point_light".to_string(),
-                        translation: [-1.2 + (n as f32) * 0.4, 2.0, 1.4],
-                    });
-                })),
-            )
-            .child(
-                action_btn("btn_save_scene", "Save", false).on_click(cx.listener(|this, _, _, _| {
-                    this.ipc.send(EditorRequest::SaveScene {
-                        path: "assets/scene_saved.ron".to_string(),
-                    });
-                })),
-            )
-            .child(
-                action_btn("btn_load_scene", "Load", false).on_click(cx.listener(|this, _, _, _| {
-                    this.ipc.send(EditorRequest::LoadScene {
-                        path: "assets/scene_saved.ron".to_string(),
-                    });
-                })),
-            )
-            .child(
-                action_btn("btn_debug_overlay", "Dbg", self.debug_overlay).on_click(cx.listener(|this, _, _, cx| {
-                    this.debug_overlay = !this.debug_overlay;
-                    this.ipc.send(EditorRequest::SetDebugOverlay {
-                        enabled: this.debug_overlay,
-                    });
-                    cx.notify();
-                })),
-            )
+            .child(div().flex_1())
+            // Center Transport Controls (Play PIE / Pause / Step)
             .child(
                 action_btn(
                     "btn_play_mode",
-                    if snap.telemetry.is_playing { "Stop PIE" } else { "Play PIE" },
-                    snap.telemetry.is_playing,
+                    if is_playing { "■ Stop" } else { "▶ Play" },
+                    is_playing,
                 )
                 .on_click(cx.listener(|this, _, _, _| {
                     let currently_playing = this.ipc.snapshot().telemetry.is_playing;
@@ -939,15 +1239,19 @@ impl Render for EditorViewportApp {
                 })),
             )
             .child(
-                action_btn("btn_save_prefab", "SavePref", false).on_click(cx.listener(|this, _, _, _| {
-                    let bits = this.ipc.snapshot().scene.selected_entity_bits;
-                    this.ipc.send(EditorRequest::SavePrefab {
-                        entity_bits: bits,
-                        path: "assets/selected.prefab.ron".to_string(),
-                    });
+                action_btn("btn_play_pause", if paused { "Resume" } else { "Pause" }, paused)
+                    .on_click(cx.listener(|this, _, _, _| {
+                        let next = !this.ipc.snapshot().telemetry.paused;
+                        this.ipc.send(EditorRequest::SetPaused { paused: next });
+                    })),
+            )
+            .child(
+                action_btn("btn_step", "Step", false).on_click(cx.listener(|this, _, _, _| {
+                    this.ipc.send(EditorRequest::StepSingleFrame);
                 })),
             )
             .child(div().flex_1())
+            // Right Engine / Hot-Reload Controls
             .child(
                 action_btn("btn_reload_logic", "Reload Logic", false).on_click(cx.listener(
                     |this, _, _, _| {
@@ -967,22 +1271,41 @@ impl Render for EditorViewportApp {
                 )),
             )
             .child(
-                action_btn("btn_toggle_audio", "Toggle Audio", false).on_click(cx.listener(
-                    |this, _, _, _| {
-                        this.ipc.send(EditorRequest::TogglePlugin {
-                            plugin: "plugin_mock_audio".into(),
-                        });
-                    },
-                )),
-            )
-            .child(
-                action_btn("btn_overlay", "Overlay", self.show_dropdown).on_click(cx.listener(
-                    |this, _, _, _| {
-                        this.show_dropdown = !this.show_dropdown;
-                    },
-                )),
+                div()
+                    .h(px(22.0))
+                    .px(px(8.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(theme::BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_HAIRLINE))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded(px(3.0))
+                            .bg(rgb(if snap.connected {
+                                theme::STATUS_OK
+                            } else {
+                                theme::STATUS_WARN
+                            })),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(if snap.connected {
+                                "Hot-Reload Ready"
+                            } else {
+                                "Connecting..."
+                            }),
+                    ),
             );
 
+        // Central 3D Viewport
         let mut viewport = div()
             .id("viewport_3d")
             .track_focus(&self.focus_handle)
@@ -1019,11 +1342,254 @@ impl Render for EditorViewportApp {
             );
         }
 
-        // Top-left compact floating overlay pill
+        // Viewport Top-Left Floating Bar: Camera Presets + Lit + Grid
+        let preset_btn = |id: &'static str, label: &'static str, preset_key: &'static str| {
+            let active = self.camera_preset == label;
+            div()
+                .id(id)
+                .h(px(20.0))
+                .px(px(6.0))
+                .rounded(px(3.0))
+                .bg(rgb(if active {
+                    theme::ACCENT_STEEL
+                } else {
+                    theme::BG_INPUT
+                }))
+                .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                .flex()
+                .items_center()
+                .font_family(theme::MONO_FONT)
+                .text_size(px(10.0))
+                .text_color(rgb(if active { 0xFFFFFF } else { theme::TEXT_MUTED }))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, _| {
+                    this.camera_preset = label;
+                    this.ipc.send(EditorRequest::SetCameraPreset {
+                        preset: preset_key.to_string(),
+                    });
+                }))
+                .child(label)
+        };
+
         viewport = viewport.child(
             div()
                 .absolute()
                 .top(px(8.0))
+                .left(px(8.0))
+                .p(px(3.0))
+                .flex()
+                .items_center()
+                .gap(px(3.0))
+                .rounded(px(5.0))
+                .bg(rgba(0x141518cc))
+                .border_1()
+                .border_color(rgb(theme::BORDER_HAIRLINE))
+                .child(preset_btn("vp_cam_persp", "Perspective", "perspective"))
+                .child(preset_btn("vp_cam_top", "Top", "top"))
+                .child(preset_btn("vp_cam_front", "Front", "front"))
+                .child(preset_btn("vp_cam_right", "Right", "right"))
+                .child(
+                    div()
+                        .h(px(20.0))
+                        .px(px(6.0))
+                        .rounded(px(3.0))
+                        .bg(rgb(theme::BG_PANEL))
+                        .flex()
+                        .items_center()
+                        .font_family(theme::MONO_FONT)
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme::STATUS_OK))
+                        .child("Lit"),
+                )
+                .child(
+                    div()
+                        .id("vp_toggle_dbg")
+                        .h(px(20.0))
+                        .px(px(6.0))
+                        .rounded(px(3.0))
+                        .bg(rgb(if self.debug_overlay {
+                            theme::ACCENT_TINT_BG
+                        } else {
+                            theme::BG_INPUT
+                        }))
+                        .flex()
+                        .items_center()
+                        .font_family(theme::MONO_FONT)
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.debug_overlay = !this.debug_overlay;
+                            this.ipc.send(EditorRequest::SetDebugOverlay {
+                                enabled: this.debug_overlay,
+                            });
+                        }))
+                        .child("Grid"),
+                ),
+        );
+
+        // Viewport Top-Right Floating Bar: Q/W/E/R Tools + Focus + Live XYZ Orientation Triad
+        let vp_tool_btn = |id: &'static str, short: &'static str, tool: GizmoTool| {
+            let active = self.active_tool == tool;
+            div()
+                .id(id)
+                .h(px(20.0))
+                .px(px(7.0))
+                .rounded(px(3.0))
+                .bg(rgb(if active {
+                    theme::ACCENT_STEEL
+                } else {
+                    theme::BG_INPUT
+                }))
+                .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                .flex()
+                .items_center()
+                .font_family(theme::MONO_FONT)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if active { 0xFFFFFF } else { theme::TEXT_MUTED }))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, _| {
+                    this.active_tool = tool;
+                }))
+                .child(short)
+        };
+
+        viewport = viewport.child(
+            div()
+                .absolute()
+                .top(px(8.0))
+                .right(px(8.0))
+                .p(px(3.0))
+                .flex()
+                .items_center()
+                .gap(px(3.0))
+                .rounded(px(5.0))
+                .bg(rgba(0x141518cc))
+                .border_1()
+                .border_color(rgb(theme::BORDER_HAIRLINE))
+                .child(vp_tool_btn("vp_tool_q", "Q", GizmoTool::Select))
+                .child(vp_tool_btn("vp_tool_w", "W", GizmoTool::Move))
+                .child(vp_tool_btn("vp_tool_e", "E", GizmoTool::Rotate))
+                .child(vp_tool_btn("vp_tool_r", "R", GizmoTool::Scale))
+                .child(
+                    div()
+                        .h(px(20.0))
+                        .px(px(6.0))
+                        .rounded(px(3.0))
+                        .bg(rgb(theme::BG_PANEL))
+                        .flex()
+                        .items_center()
+                        .font_family(theme::MONO_FONT)
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("World"),
+                )
+                .child(
+                    div()
+                        .id("vp_focus_btn")
+                        .h(px(20.0))
+                        .px(px(6.0))
+                        .rounded(px(3.0))
+                        .bg(rgb(theme::BG_INPUT))
+                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                        .flex()
+                        .items_center()
+                        .font_family(theme::MONO_FONT)
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.ipc.send(EditorRequest::FocusSelected);
+                        }))
+                        .child("F Focus"),
+                ),
+        );
+
+        // Live Corner XYZ Orientation Gizmo (projected dynamically from camera yaw/pitch)
+        let mut triad_axes =
+            orientation_gizmo_axes(snap.telemetry.camera_yaw, snap.telemetry.camera_pitch);
+        // Painter's order: draw back-most depth first, front-most last.
+        triad_axes.sort_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal));
+        let mut triad_box = div()
+            .absolute()
+            .top(px(40.0))
+            .right(px(8.0))
+            .w(px(62.0))
+            .h(px(62.0))
+            .rounded(px(31.0))
+            .bg(rgba(0x141518cc))
+            .border_1()
+            .border_color(rgb(theme::BORDER_HAIRLINE))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(29.0))
+                    .top(px(29.0))
+                    .w(px(4.0))
+                    .h(px(4.0))
+                    .rounded(px(2.0))
+                    .bg(rgb(theme::TEXT_DIM)),
+            );
+        for (axis, sx, sy, _depth) in triad_axes {
+            let (lbl, col) = match axis {
+                GizmoAxis::X => ("X", theme::AXIS_X),
+                GizmoAxis::Y => ("Y", theme::AXIS_Y),
+                GizmoAxis::Z => ("Z", theme::AXIS_Z),
+                GizmoAxis::None => continue,
+            };
+            let cx_px = 31.0 + sx * 21.0 - 8.0;
+            let cy_px = 31.0 + sy * 21.0 - 8.0;
+            triad_box = triad_box.child(
+                div()
+                    .absolute()
+                    .left(px(cx_px))
+                    .top(px(cy_px))
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(col))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(9.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(0xFFFFFF))
+                    .child(lbl),
+            );
+        }
+        viewport = viewport.child(triad_box);
+
+        // Bottom-left Telemetry Pill
+        let vp_dims = snap
+            .last_frame
+            .as_ref()
+            .map(|f| format!("{}x{}", f.width, f.height))
+            .unwrap_or_else(|| format!("{phys_w}x{phys_h}"));
+        let frame_ms = if self.smoothed_fps > 0.1 {
+            1000.0 / self.smoothed_fps
+        } else {
+            0.0
+        };
+        let status_label = if self.gizmo_drag.dragging {
+            format!(
+                "{:.0} FPS ({frame_ms:.1} ms) • {vp_dims} • {} [Axis {}]",
+                self.smoothed_fps,
+                self.active_tool.label(),
+                self.gizmo_drag.active_axis.label()
+            )
+        } else {
+            format!(
+                "{:.0} FPS ({frame_ms:.1} ms) • {vp_dims} • {}",
+                self.smoothed_fps,
+                self.active_tool.label()
+            )
+        };
+        viewport = viewport.child(
+            div()
+                .absolute()
+                .bottom(px(8.0))
                 .left(px(8.0))
                 .h(px(22.0))
                 .px(px(8.0))
@@ -1037,101 +1603,8 @@ impl Render for EditorViewportApp {
                 .text_size(px(10.0))
                 .text_color(rgb(theme::TEXT_MUTED))
                 .whitespace_nowrap()
-                .child(if self.gizmo_drag.dragging {
-                    format!(
-                        "Perspective • Lit • Grid | {} [Axis {}]",
-                        self.active_tool.label(),
-                        self.gizmo_drag.active_axis.label()
-                    )
-                } else {
-                    format!("Perspective • Lit • Grid | {}", self.active_tool.label())
-                }),
+                .child(status_label),
         );
-
-        // Top-right telemetry pill + RGB axes badge
-        let vp_dims = snap
-            .last_frame
-            .as_ref()
-            .map(|f| format!("{}x{}", f.width, f.height))
-            .unwrap_or_else(|| format!("{phys_w}x{phys_h}"));
-        viewport = viewport.child(
-            div()
-                .absolute()
-                .top(px(8.0))
-                .right(px(8.0))
-                .h(px(22.0))
-                .px(px(8.0))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .rounded(px(4.0))
-                .bg(rgba(0x141518cc))
-                .border_1()
-                .border_color(rgb(theme::BORDER_HAIRLINE))
-                .font_family(theme::MONO_FONT)
-                .text_size(px(10.0))
-                .whitespace_nowrap()
-                .child(
-                    div()
-                        .text_color(rgb(theme::TEXT_PRIMARY))
-                        .child(format!("{:.0} FPS • {vp_dims}", self.smoothed_fps)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(div().text_color(rgb(theme::AXIS_X)).child("X"))
-                        .child(div().text_color(rgb(theme::AXIS_Y)).child("Y"))
-                        .child(div().text_color(rgb(theme::AXIS_Z)).child("Z")),
-                ),
-        );
-
-        // Optional Z-order dropdown card (hidden by default)
-        if self.show_dropdown {
-            viewport = viewport.child(
-                div()
-                    .absolute()
-                    .top(px(36.0))
-                    .left(px(8.0))
-                    .w(px(220.0))
-                    .bg(rgb(theme::BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(theme::ACCENT_STEEL))
-                    .rounded(px(6.0))
-                    .p(px(8.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::ACCENT_STEEL))
-                            .child("Z-Order Overlay Menu"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(rgb(theme::TEXT_PRIMARY))
-                            .child("Composited cleanly ABOVE DX11 surface"),
-                    )
-                    .child(
-                        div()
-                            .font_family(theme::MONO_FONT)
-                            .text_size(px(10.0))
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .child(format!(
-                                "Shader: {}",
-                                snap.last_frame
-                                    .as_ref()
-                                    .map(|f| f.render_version.as_str())
-                                    .unwrap_or("none")
-                            )),
-                    ),
-            );
-        }
 
         let tx = self.ipc.sender();
         let outliner = outliner_panel::render_outliner_panel(&snap, &self.outliner_filter, &tx);
@@ -1147,23 +1620,33 @@ impl Render for EditorViewportApp {
             &tx,
         );
 
+        let right_dock = div()
+            .w(px(312.0))
+            .h_full()
+            .bg(rgb(theme::BG_PANEL))
+            .border_l_1()
+            .border_color(rgb(theme::BORDER_HAIRLINE))
+            .flex()
+            .flex_col()
+            .child(outliner)
+            .child(inspector);
+
+        let mut workspace_row = div().flex_1().w_full().min_h_0().flex().flex_row();
+        if self.show_place_actors {
+            workspace_row =
+                workspace_row.child(place_actors_panel::render_place_actors_panel(&tx));
+        }
+        workspace_row = workspace_row.child(viewport).child(right_dock);
+
         div()
+            .id("level_editor_root")
             .size_full()
             .flex()
             .flex_col()
             .bg(rgb(theme::BG_CANVAS))
+            .child(menu_bar)
             .child(toolbar)
-            .child(
-                div()
-                    .flex_1()
-                    .w_full()
-                    .min_h_0()
-                    .flex()
-                    .flex_row()
-                    .child(outliner)
-                    .child(viewport)
-                    .child(inspector),
-            )
+            .child(workspace_row)
             .child(bottom)
     }
 }

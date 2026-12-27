@@ -1255,25 +1255,30 @@ pub fn extract_scene(input: &SceneExtractInput<'_>, elapsed_secs: f32) -> Extrac
     );
 
     if sp.grid_visible {
+        let ground_model = Mat4::from_scale_rotation_translation(
+            Vec3::from_array(sp.grid_scale) * Vec3::new(2.4, 1.0, 2.4),
+            Quat::IDENTITY,
+            Vec3::from_array(sp.grid_translation) + Vec3::new(0.0, -0.006, 0.0),
+        );
         items.push(ExtractedDrawItem {
             mesh: MeshBinding::BuiltinGround,
-            model: grid_model,
-            base_color: [0.22, 0.23, 0.26],
-            metallic: 0.04,
-            roughness: 0.85,
+            model: ground_model,
+            base_color: [0.24, 0.25, 0.28],
+            metallic: 0.02,
+            roughness: 0.90,
             ao: 1.0,
-            tex_blend: 0.28,
-            uv_scale: 8.0,
+            tex_blend: 0.16,
+            uv_scale: 12.0,
             cast_shadows: false,
             is_skinned: false,
         });
     }
 
     if sp.hero_visible {
-        let yaw = sp.hero_rotation_rad[1] + sp.turntable_offset_rad;
+        // Keep visual orientation 1:1 with Transform3D.rotation_deg (no hidden turntable drift)
         let rot = Quat::from_euler(
             EulerRot::YXZ,
-            yaw,
+            sp.hero_rotation_rad[1],
             sp.hero_rotation_rad[0],
             sp.hero_rotation_rad[2],
         );
@@ -1306,7 +1311,11 @@ pub fn extract_scene(input: &SceneExtractInput<'_>, elapsed_secs: f32) -> Extrac
         });
     }
 
-    let gizmo_model = Mat4::from_translation(Vec3::from_array(sp.gizmo_origin));
+    let gizmo_origin = Vec3::from_array(sp.gizmo_origin);
+    let gizmo_dist = (cam.position - gizmo_origin).length().clamp(1.2, 60.0);
+    let gizmo_scale = gizmo_dist * 0.22;
+    let gizmo_model =
+        Mat4::from_translation(gizmo_origin) * Mat4::from_scale(Vec3::splat(gizmo_scale));
     ExtractedScene {
         items,
         point_lights: input.point_lights.iter().take(MAX_POINT_LIGHTS).copied().collect(),
@@ -1477,14 +1486,14 @@ pub fn prepare_frame(
         sky_color: if scene.is_shader_v2 {
             [0.14, 0.06, 0.22, 1.0]
         } else {
-            [0.06, 0.11, 0.20, 1.0]
+            [0.16, 0.34, 0.62, 1.0]
         },
         horizon_color: if scene.is_shader_v2 {
             [0.24, 0.14, 0.30, 1.0]
         } else {
-            [0.14, 0.18, 0.24, 1.0]
+            [0.56, 0.68, 0.80, 1.0]
         },
-        ground_color: [0.04, 0.04, 0.05, 1.0],
+        ground_color: [0.10, 0.11, 0.13, 1.0],
         env_params: [scene.ibl_intensity, hdr_active_flag, 0.0, 0.0],
     };
     queue.write_buffer(

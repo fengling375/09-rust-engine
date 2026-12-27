@@ -522,28 +522,18 @@ impl SceneBridge {
         &self,
         world: &World,
         _paused: bool,
-        turntable_angle: f32,
-        extra_mesh_id: u32,
+        _turntable_angle: f32,
+        _extra_mesh_id: u32,
     ) -> SceneRenderParams {
         let mut params = SceneRenderParams::default();
-        if let Some(&(hero, _)) = self.featured_entities.first() {
-            if let Some((w_pos, w_rot, w_scale, w_vis)) = self.resolve_world_trs(world, hero) {
-                params.hero_translation = w_pos.to_array();
-                params.hero_rotation_rad = [
-                    w_rot[0].to_radians(),
-                    w_rot[1].to_radians(),
-                    w_rot[2].to_radians(),
-                ];
-                params.hero_scale = w_scale.to_array();
-                params.hero_visible = w_vis;
-            }
-            if let Some(mat) = world.get::<MaterialPbr>(hero) {
-                params.hero_base_color = mat.base_color;
-                params.hero_metallic = mat.metallic;
-                params.hero_roughness = mat.roughness;
-            }
-        }
-        if let Some(&(sun, _)) = self.featured_entities.get(2)
+        // All mesh/orb entities render uniformly through collect_dynamic_instances.
+        params.hero_visible = false;
+        params.extra_visible = false;
+
+        if let Some(&(sun, _)) = self
+            .featured_entities
+            .iter()
+            .find(|(_, kind)| *kind == "light")
             && let Some(tf) = world.get::<Transform3D>(sun)
         {
             let rot = Quat::from_euler(
@@ -556,43 +546,31 @@ impl SceneBridge {
             params.sun_direction_forward = fwd.to_array();
             params.sun_visible = tf.visible;
         }
-        if let Some(&(grid, _)) = self.featured_entities.get(3)
+        if let Some(&(grid, _)) = self
+            .featured_entities
+            .iter()
+            .find(|(_, kind)| *kind == "grid")
             && let Some(tf) = world.get::<Transform3D>(grid)
         {
             params.grid_translation = tf.translation;
             params.grid_scale = tf.scale;
             params.grid_visible = tf.visible;
         }
-        if let Some(&(orb, _)) = self.featured_entities.get(5) {
-            if let Some((w_pos, w_rot, w_scale, w_vis)) = self.resolve_world_trs(world, orb) {
-                params.extra_mesh_id = extra_mesh_id;
-                params.extra_translation = w_pos.to_array();
-                params.extra_rotation_rad = [
-                    w_rot[0].to_radians(),
-                    w_rot[1].to_radians(),
-                    w_rot[2].to_radians(),
-                ];
-                params.extra_scale = w_scale.to_array();
-                params.extra_visible = w_vis && extra_mesh_id != 0;
-            }
-            if let Some(mat) = world.get::<MaterialPbr>(orb) {
-                params.extra_base_color = mat.base_color;
-                params.extra_metallic = mat.metallic;
-                params.extra_roughness = mat.roughness;
-                params.extra_material_override = true;
-            }
-        }
         params.debug_overlay_enabled = self.debug_overlay_enabled;
-        if let Some((w_pos, w_rot, w_scale, w_vis)) = self.resolve_world_trs(world, self.selected_entity) {
-            params.gizmo_visible = w_vis;
-            params.gizmo_origin = w_pos.to_array();
+        if self.selected_entity != Entity::PLACEHOLDER
+            && let Some((w_pos, w_rot, w_scale, w_vis)) =
+                self.resolve_world_trs(world, self.selected_entity)
+        {
             let selected_kind = self
                 .featured_entities
                 .iter()
                 .find(|(e, _)| *e == self.selected_entity)
                 .map(|(_, k)| *k)
                 .unwrap_or("mesh");
-            params.selected_box_visible = w_vis && (selected_kind == "mesh" || selected_kind == "orb");
+            params.gizmo_visible = w_vis && selected_kind != "grid";
+            params.gizmo_origin = w_pos.to_array();
+            params.selected_box_visible =
+                w_vis && (selected_kind == "mesh" || selected_kind == "orb");
             params.selected_box_center = w_pos.to_array();
             params.selected_box_rotation_rad = [
                 w_rot[0].to_radians(),
@@ -608,8 +586,159 @@ impl SceneBridge {
         params.fxaa_enabled = self.fxaa_enabled;
         params.ibl_intensity = self.ibl_intensity;
         params.env_hdr_active = self.hdr_env_loaded;
-        params.turntable_offset_rad = turntable_angle;
+        params.turntable_offset_rad = 0.0;
         params
+    }
+
+    pub fn selected_world_position(&self, world: &World) -> Option<Vec3> {
+        if self.selected_entity == Entity::PLACEHOLDER {
+            return None;
+        }
+        self.resolve_world_trs(world, self.selected_entity)
+            .map(|(p, _, _, _)| p)
+    }
+
+    pub fn load_template_scene(&mut self, world: &mut World, template: &str) {
+        for (ent, _) in self.featured_entities.drain(..) {
+            if world.get_entity(ent).is_ok() {
+                let _ = world.despawn(ent);
+            }
+        }
+
+        let cam = world
+            .spawn((
+                NameLabel("MainCamera".into()),
+                Transform3D {
+                    translation: [4.8, 3.4, 6.4],
+                    rotation_deg: [-20.0, -36.8, 0.0],
+                    scale: [1.0, 1.0, 1.0],
+                    visible: true,
+                },
+            ))
+            .id();
+        let sun = world
+            .spawn((
+                NameLabel("DirectionalSun".into()),
+                Transform3D {
+                    translation: [4.0, 8.0, 5.0],
+                    rotation_deg: [-42.0, 32.0, 0.0],
+                    scale: [1.0, 1.0, 1.0],
+                    visible: true,
+                },
+            ))
+            .id();
+        let grid = world
+            .spawn((
+                NameLabel("GroundGrid".into()),
+                Transform3D {
+                    translation: [0.0, 0.0, 0.0],
+                    rotation_deg: [0.0, 0.0, 0.0],
+                    scale: [1.0, 1.0, 1.0],
+                    visible: true,
+                },
+            ))
+            .id();
+        self.featured_entities.push((cam, "camera"));
+        self.featured_entities.push((sun, "light"));
+        self.featured_entities.push((grid, "grid"));
+        self.selected_entity = Entity::PLACEHOLDER;
+
+        match template {
+            "starter_demo" => {
+                let cube = world
+                    .spawn((
+                        NameLabel("StarterCube_01".into()),
+                        Transform3D {
+                            translation: [0.0, 1.0, 0.0],
+                            rotation_deg: [0.0, 0.0, 0.0],
+                            scale: [1.0, 1.0, 1.0],
+                            visible: true,
+                        },
+                        MeshRendererInfo::default(),
+                        MaterialPbr {
+                            base_color: [0.76, 0.79, 0.84],
+                            metallic: 0.18,
+                            roughness: 0.36,
+                        },
+                    ))
+                    .id();
+                let orb = world
+                    .spawn((
+                        NameLabel("StarterOrb_01".into()),
+                        Transform3D {
+                            translation: [2.4, 0.72, -0.4],
+                            rotation_deg: [0.0, 0.0, 0.0],
+                            scale: [0.72, 0.72, 0.72],
+                            visible: true,
+                        },
+                        MeshRendererInfo {
+                            mesh_asset: "assets/meshes/pbr_icosphere.glb".into(),
+                            shader_path: "shaders/pbr_lit.wgsl".into(),
+                            cast_shadows: true,
+                        },
+                        MaterialPbr {
+                            base_color: [0.88, 0.56, 0.24],
+                            metallic: 0.55,
+                            roughness: 0.26,
+                        },
+                    ))
+                    .id();
+                let light = world
+                    .spawn((
+                        NameLabel("WarmPointLight".into()),
+                        Transform3D {
+                            translation: [-2.2, 2.4, 1.8],
+                            rotation_deg: [0.0, 0.0, 0.0],
+                            scale: [1.0, 1.0, 1.0],
+                            visible: true,
+                        },
+                        PointLight3D {
+                            color: [1.0, 0.86, 0.68],
+                            intensity: 4.5,
+                            range: 12.0,
+                            enabled: true,
+                        },
+                    ))
+                    .id();
+                self.featured_entities.push((cube, "mesh"));
+                self.featured_entities.push((orb, "orb"));
+                self.featured_entities.push((light, "point_light"));
+                self.selected_entity = cube;
+            }
+            "physics_playground" => {
+                for idx in 0..3 {
+                    let y = 1.0 + (idx as f32) * 2.15;
+                    let cube = world
+                        .spawn((
+                            NameLabel(format!("PhysicsBox_{:02}", idx + 1)),
+                            Transform3D {
+                                translation: [(idx as f32) * 0.25 - 0.25, y, 0.0],
+                                rotation_deg: [0.0, (idx as f32) * 15.0, 0.0],
+                                scale: [0.9, 0.9, 0.9],
+                                visible: true,
+                            },
+                            MeshRendererInfo::default(),
+                            MaterialPbr {
+                                base_color: [0.34 + (idx as f32) * 0.22, 0.64, 0.88 - (idx as f32) * 0.2],
+                                metallic: 0.20,
+                                roughness: 0.35,
+                            },
+                            RigidBody3D::default(),
+                            Collider3D::default(),
+                        ))
+                        .id();
+                    self.featured_entities.push((cube, "mesh"));
+                    if idx == 0 {
+                        self.selected_entity = cube;
+                    }
+                }
+            }
+            _ => {
+                // "empty_3d": Clean lit sky + sun + ground grid (0 demo cubes)
+            }
+        }
+        self.push_log(format!("Loaded template scene: {template}"));
+        self.dirty = true;
     }
 
     pub fn featured_count(&self) -> usize {
@@ -796,8 +925,7 @@ impl SceneBridge {
         ];
         let mut out = Vec::new();
         for (idx, &(entity, kind)) in self.featured_entities.iter().enumerate() {
-            // Slots 0..6 are built-in scene entities (HeroCube, Camera, Sun, Grid, Audio, GltfOrb).
-            if idx < 6 || (kind != "mesh" && kind != "orb") {
+            if kind != "mesh" && kind != "orb" {
                 continue;
             }
             let Some((w_pos, w_rot, w_scale, w_vis)) = self.resolve_world_trs(world, entity) else {
@@ -816,7 +944,7 @@ impl SceneBridge {
             let (base_color, metallic, roughness) = if let Some(mat) = world.get::<MaterialPbr>(entity) {
                 (mat.base_color, mat.metallic, mat.roughness)
             } else {
-                (PALETTE[(idx - 6) % PALETTE.len()], 0.25, 0.36)
+                (PALETTE[idx % PALETTE.len()], 0.25, 0.36)
             };
             out.push(DynamicRenderInstance {
                 mesh_id,

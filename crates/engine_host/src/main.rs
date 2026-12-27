@@ -182,11 +182,7 @@ impl EngineHost {
         world.insert_resource(SpatialAudioBuffer::default());
         world.insert_resource(PanicTrigger::default());
         world.insert_resource(WorkerThreadStats::default());
-        world.insert_resource(CameraState {
-            position: engine_render_sdk::glam::Vec3::new(0.0, 1.55, 4.6),
-            pitch: -0.28,
-            ..CameraState::default()
-        });
+        world.insert_resource(CameraState::default());
 
         let mut sample_entity = Entity::PLACEHOLDER;
         let mut featured_entities = Vec::with_capacity(8);
@@ -204,87 +200,39 @@ impl EngineHost {
                 0 => {
                     sample_entity = e;
                     world.entity_mut(e).insert((
-                        NameLabel("HeroCube_01".into()),
-                        Transform3D::default(),
-                        MeshRendererInfo::default(),
-                        MaterialPbr::default(),
-                    ));
-                    featured_entities.push((e, "mesh"));
-                }
-                1 => {
-                    world.entity_mut(e).insert((
                         NameLabel("MainCamera".into()),
                         Transform3D {
-                            translation: [0.0, 1.55, 4.6],
-                            rotation_deg: [-16.0, 0.0, 0.0],
+                            translation: [4.8, 3.4, 6.4],
+                            rotation_deg: [-20.0, -36.8, 0.0],
                             scale: [1.0, 1.0, 1.0],
                             visible: true,
                         },
                     ));
                     featured_entities.push((e, "camera"));
                 }
-                2 => {
+                1 => {
                     world.entity_mut(e).insert((
                         NameLabel("DirectionalSun".into()),
                         Transform3D {
                             translation: [4.0, 8.0, 5.0],
-                            rotation_deg: [-45.0, 35.0, 0.0],
+                            rotation_deg: [-42.0, 32.0, 0.0],
                             scale: [1.0, 1.0, 1.0],
                             visible: true,
                         },
                     ));
                     featured_entities.push((e, "light"));
                 }
-                3 => {
+                2 => {
                     world.entity_mut(e).insert((
-                        NameLabel("GroundGrid_01".into()),
+                        NameLabel("GroundGrid".into()),
                         Transform3D {
-                            translation: [0.0, -1.05, 0.0],
+                            translation: [0.0, 0.0, 0.0],
                             rotation_deg: [0.0, 0.0, 0.0],
                             scale: [1.0, 1.0, 1.0],
                             visible: true,
                         },
                     ));
                     featured_entities.push((e, "grid"));
-                }
-                4 => {
-                    world.entity_mut(e).insert((
-                        NameLabel("AudioEmitter_01".into()),
-                        Transform3D {
-                            translation: [-2.0, 0.5, 1.0],
-                            rotation_deg: [0.0, 0.0, 0.0],
-                            scale: [1.0, 1.0, 1.0],
-                            visible: true,
-                        },
-                        AudioEmitter3D::default(),
-                    ));
-                    featured_entities.push((e, "audio"));
-                }
-                5 => {
-                    world.entity_mut(e).insert((
-                        NameLabel("GltfOrb_01".into()),
-                        Transform3D {
-                            translation: [2.15, 0.95, -0.35],
-                            rotation_deg: [0.0, 0.0, 0.0],
-                            scale: [0.72, 0.72, 0.72],
-                            visible: true,
-                        },
-                        MeshRendererInfo {
-                            mesh_asset: "assets/meshes/pbr_icosphere.glb".into(),
-                            shader_path: "shaders/pbr_lit.wgsl".into(),
-                            cast_shadows: true,
-                        },
-                        MaterialPbr {
-                            base_color: [0.88, 0.56, 0.24],
-                            metallic: 0.55,
-                            roughness: 0.26,
-                        },
-                        RigidBody3D::default(),
-                    ));
-                    featured_entities.push((e, "orb"));
-                }
-                6..=7 => {
-                    featured_entities.push((e, "sim"));
                 }
                 _ => {}
             }
@@ -1576,6 +1524,29 @@ impl EngineHost {
                     self.scene_bridge
                         .push_log(format!("Queued physics raycast #{id}"));
                 }
+                EditorRequest::LoadTemplateScene { template } => {
+                    self.scene_bridge.load_template_scene(&mut self.world, &template);
+                    *self.world.resource_mut::<CameraState>() = CameraState::default();
+                }
+                EditorRequest::FocusSelected => {
+                    let target = self
+                        .scene_bridge
+                        .selected_world_position(&self.world)
+                        .unwrap_or(engine_render_sdk::glam::Vec3::new(0.0, 0.5, 0.0));
+                    self.world
+                        .resource_mut::<CameraState>()
+                        .focus_on(target, 5.5);
+                    self.scene_bridge
+                        .push_log(format!("Focused camera on ({:.1}, {:.1}, {:.1})", target.x, target.y, target.z));
+                }
+                EditorRequest::SetCameraPreset { preset } => {
+                    self.world
+                        .resource_mut::<CameraState>()
+                        .apply_preset(&preset);
+                    self.scene_bridge
+                        .push_log(format!("Camera preset: {preset}"));
+                }
+                EditorRequest::SetGizmoActiveAxis { .. } => {}
                 EditorRequest::Ping | EditorRequest::GetState => {}
             }
         }

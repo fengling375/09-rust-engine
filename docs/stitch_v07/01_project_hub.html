@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>09-rust-engine — Project Hub</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "on-primary-fixed": "#001d36",
+            "surface-container-high": "#292a2d",
+            "secondary-fixed-dim": "#b3c8e5",
+            "on-primary-container": "#002b4d",
+            "surface-bright": "#38393c",
+            "error": "#ffb4ab",
+            "on-secondary-fixed-variant": "#344860",
+            "surface-tint": "#9ecaff",
+            "on-secondary-container": "#a5bad7",
+            "on-tertiary": "#422d00",
+            "secondary": "#b3c8e5",
+            "on-tertiary-fixed-variant": "#5e4200",
+            "error-container": "#93000a",
+            "surface-container-low": "#1b1b1f",
+            "on-secondary-fixed": "#041d33",
+            "tertiary-fixed-dim": "#f6bd52",
+            "on-error": "#690005",
+            "on-background": "#e3e2e6",
+            "outline": "#8b919b",
+            "on-secondary": "#1c3249",
+            "primary": "#9ecaff",
+            "tertiary-fixed": "#ffdea8",
+            "background": "#121316",
+            "tertiary-container": "#ba881f",
+            "primary-container": "#5894d4",
+            "surface": "#121316",
+            "primary-fixed-dim": "#9ecaff",
+            "inverse-primary": "#17619e",
+            "inverse-surface": "#e3e2e6",
+            "on-tertiary-fixed": "#271900",
+            "surface-variant": "#343538",
+            "on-tertiary-container": "#392600",
+            "surface-container": "#1f1f23",
+            "outline-variant": "#414750",
+            "inverse-on-surface": "#2f3033",
+            "on-error-container": "#ffdad6",
+            "tertiary": "#f6bd52",
+            "on-surface-variant": "#c1c7d1",
+            "surface-dim": "#121316",
+            "primary-fixed": "#d1e4ff",
+            "secondary-fixed": "#d1e4ff",
+            "surface-container-lowest": "#0d0e11",
+            "on-primary-fixed-variant": "#00497c",
+            "on-primary": "#003258",
+            "surface-container-highest": "#343538",
+            "on-surface": "#e3e2e6",
+            "secondary-container": "#364b63"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "space-xs": "0.125rem",
+            "space-lg": "0.75rem",
+            "space-xl": "1rem",
+            "margin": "0.5rem",
+            "gutter": "0.25rem",
+            "space-md": "0.5rem",
+            "space-sm": "0.25rem"
+          },
+          "fontFamily": {
+            "mono-sm": [
+              "JetBrains Mono"
+            ],
+            "label-md": [
+              "Inter"
+            ],
+            "label-xs": [
+              "Inter"
+            ],
+            "body-sm": [
+              "Inter"
+            ],
+            "headline-sm": [
+              "Inter"
+            ],
+            "label-sm": [
+              "Inter"
+            ],
+            "headline-lg": [
+              "Inter"
+            ],
+            "headline-md": [
+              "Inter"
+            ],
+            "body-md": [
+              "Inter"
+            ],
+            "mono-md": [
+              "JetBrains Mono"
+            ]
+          },
+          "fontSize": {
+            "mono-sm": [
+              "11px",
+              {
+                "lineHeight": "14px",
+                "letterSpacing": "0em",
+                "fontWeight": "400"
+              }
+            ],
+            "label-md": [
+              "12px",
+              {
+                "lineHeight": "16px",
+                "letterSpacing": "0.01em",
+                "fontWeight": "500"
+              }
+            ],
+            "label-xs": [
+              "10px",
+              {
+                "lineHeight": "12px",
+                "letterSpacing": "0.04em",
+                "fontWeight": "600"
+              }
+            ],
+            "body-sm": [
+              "11px",
+              {
+                "lineHeight": "14px",
+                "letterSpacing": "0em",
+                "fontWeight": "400"
+              }
+            ],
+            "headline-sm": [
+              "13px",
+              {
+                "lineHeight": "18px",
+                "letterSpacing": "0em",
+                "fontWeight": "600"
+              }
+            ],
+            "label-sm": [
+              "11px",
+              {
+                "lineHeight": "14px",
+                "letterSpacing": "0.01em",
+                "fontWeight": "500"
+              }
+            ],
+            "headline-lg": [
+              "20px",
+              {
+                "lineHeight": "28px",
+                "letterSpacing": "-0.01em",
+                "fontWeight": "600"
+              }
+            ],
+            "headline-md": [
+              "16px",
+              {
+                "lineHeight": "22px",
+                "letterSpacing": "-0.01em",
+                "fontWeight": "600"
+              }
+            ],
+            "body-md": [
+              "12px",
+              {
+                "lineHeight": "16px",
+                "letterSpacing": "0em",
+                "fontWeight": "400"
+              }
+            ],
+            "mono-md": [
+              "12px",
+              {
+                "lineHeight": "16px",
+                "letterSpacing": "0em",
+                "fontWeight": "400"
+              }
+            ]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      font-size: 16px;
+      line-height: 1;
+      user-select: none;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #121316;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #292a2d;
+      border-radius: 2px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #414750;
+    }
+  </style>
+</head>
+<body class="bg-background text-on-background font-body-md text-body-md h-screen w-screen overflow-hidden flex flex-col select-none">
+<header class="bg-surface-container-low dark:bg-surface-container-low border-b border-outline-variant dark:border-outline-variant h-[38px] flex justify-between items-center w-full px-space-md shrink-0">
+<div class="flex items-center gap-space-lg h-full">
+<div class="flex items-center gap-space-md">
+<div class="w-5 h-5 rounded bg-primary-container/20 border border-primary-container flex items-center justify-center text-primary">
+<span class="material-symbols-outlined" data-icon="deployed_code" style="font-size: 14px;">deployed_code</span>
+</div>
+<span class="font-headline-sm text-headline-sm text-on-surface dark:text-on-surface tracking-tight">09-rust-engine</span>
+<span class="font-mono-sm text-mono-sm bg-surface-container-high text-on-surface-variant border border-outline-variant px-space-sm py-space-xs rounded">v0.7.0</span>
+</div>
+<div class="h-4 w-px bg-outline-variant"></div>
+<nav class="flex items-center h-full gap-space-xs" id="top-nav-tabs">
+<button class="h-full px-space-lg flex items-center font-label-md text-label-md text-on-surface-variant dark:text-on-surface-variant hover:bg-surface-container-high dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-on-surface transition-colors duration-150 border-b-2 border-transparent" data-tab="recent" type="button">
+          Recent Projects
+        </button>
+<button class="h-full px-space-lg flex items-center font-label-md text-label-md text-primary dark:text-primary border-b-2 border-primary dark:border-primary hover:bg-surface-container-high dark:hover:bg-surface-container-high transition-colors duration-150" data-tab="new" type="button">
+          New Project
+        </button>
+</nav>
+</div>
+<div class="flex items-center gap-space-md">
+<button class="h-[26px] px-space-lg rounded bg-surface-container-high hover:bg-surface-variant border border-outline-variant text-on-surface font-label-sm text-label-sm flex items-center gap-space-sm transition-colors duration-150" type="button">
+<span class="material-symbols-outlined text-on-surface-variant" data-icon="folder_open" style="font-size: 14px;">folder_open</span>
+<span>Open Existing Project</span>
+</button>
+<button class="w-[26px] h-[26px] rounded bg-surface-container-high hover:bg-surface-variant border border-outline-variant text-on-surface-variant hover:text-on-surface flex items-center justify-center transition-colors duration-150" title="Settings" type="button">
+<span class="material-symbols-outlined" data-icon="settings" style="font-size: 15px;">settings</span>
+</button>
+</div>
+</header>
+<div class="flex flex-1 min-h-0 w-full">
+<aside class="w-[260px] shrink-0 bg-surface-container-low dark:bg-surface-container-low border-r border-outline-variant dark:border-outline-variant flex flex-col h-full">
+<div class="p-space-md border-b border-outline-variant flex flex-col gap-space-md">
+<div class="flex items-center justify-between">
+<span class="font-label-xs text-label-xs text-on-surface-variant uppercase tracking-wider">Recent Projects</span>
+<span class="font-mono-sm text-mono-sm text-outline" id="project-count">4</span>
+</div>
+<div class="relative">
+<span class="material-symbols-outlined text-outline absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" data-icon="search" style="font-size: 14px;">search</span>
+<input class="w-full h-[26px] pl-7 pr-2 bg-surface-container-lowest border border-outline-variant rounded font-body-sm text-body-sm text-on-surface placeholder-outline focus:outline-none focus:border-primary-container transition-colors duration-150" id="recent-filter" placeholder="Filter recent projects..." type="text"/>
+</div>
+</div>
+<div class="flex-1 overflow-y-auto p-space-sm flex flex-col gap-space-xs" id="recent-list">
+<div class="project-item group p-space-md rounded bg-surface-container hover:bg-surface-container-high border border-transparent hover:border-outline-variant transition-colors duration-150 cursor-pointer flex flex-col gap-space-xs" data-name="MyArena3D">
+<div class="flex items-center justify-between">
+<span class="font-label-md text-label-md text-on-surface truncate">MyArena3D</span>
+<div class="flex items-center gap-space-xs opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+<button class="w-5 h-5 rounded hover:bg-surface-variant text-on-surface-variant hover:text-on-surface flex items-center justify-center" title="Open Folder" type="button">
+<span class="material-symbols-outlined" data-icon="folder_open" style="font-size: 13px;">folder_open</span>
+</button>
+<button class="w-5 h-5 rounded hover:bg-error-container text-on-surface-variant hover:text-error flex items-center justify-center" title="Remove" type="button">
+<span class="material-symbols-outlined" data-icon="close" style="font-size: 13px;">close</span>
+</button>
+</div>
+</div>
+<span class="font-mono-sm text-mono-sm text-outline truncate">D:\Projects\MyArena3D</span>
+<span class="font-label-xs text-label-xs text-on-surface-variant">Edited 2 hours ago</span>
+</div>
+<div class="project-item group p-space-md rounded bg-surface-container hover:bg-surface-container-high border border-transparent hover:border-outline-variant transition-colors duration-150 cursor-pointer flex flex-col gap-space-xs" data-name="PhysicsTest">
+<div class="flex items-center justify-between">
+<span class="font-label-md text-label-md text-on-surface truncate">PhysicsTest</span>
+<div class="flex items-center gap-space-xs opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+<button class="w-5 h-5 rounded hover:bg-surface-variant text-on-surface-variant hover:text-on-surface flex items-center justify-center" title="Open Folder" type="button">
+<span class="material-symbols-outlined" data-icon="folder_open" style="font-size: 13px;">folder_open</span>
+</button>
+<button class="w-5 h-5 rounded hover:bg-error-container text-on-surface-variant hover:text-error flex items-center justify-center" title="Remove" type="button">
+<span class="material-symbols-outlined" data-icon="close" style="font-size: 13px;">close</span>
+</button>
+</div>
+</div>
+<span class="font-mono-sm text-mono-sm text-outline truncate">D:\Projects\PhysicsTest</span>
+<span class="font-label-xs text-label-xs text-on-surface-variant">Edited yesterday</span>
+</div>
+<div class="project-item group p-space-md rounded bg-surface-container hover:bg-surface-container-high border border-transparent hover:border-outline-variant transition-colors duration-150 cursor-pointer flex flex-col gap-space-xs" data-name="VoxelTerrain_Dev">
+<div class="flex items-center justify-between">
+<span class="font-label-md text-label-md text-on-surface truncate">VoxelTerrain_Dev</span>
+<div class="flex items-center gap-space-xs opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+<button class="w-5 h-5 rounded hover:bg-surface-variant text-on-surface-variant hover:text-on-surface flex items-center justify-center" title="Open Folder" type="button">
+<span class="material-symbols-outlined" data-icon="folder_open" style="font-size: 13px;">folder_open</span>
+</button>
+<button class="w-5 h-5 rounded hover:bg-error-container text-on-surface-variant hover:text-error flex items-center justify-center" title="Remove" type="button">
+<span class="material-symbols-outlined" data-icon="close" style="font-size: 13px;">close</span>
+</button>
+</div>
+</div>
+<span class="font-mono-sm text-mono-sm text-outline truncate">D:\Projects\VoxelTerrain_Dev</span>
+<span class="font-label-xs text-label-xs text-on-surface-variant">Edited 4 days ago</span>
+</div>
+<div class="project-item group p-space-md rounded bg-surface-container hover:bg-surface-container-high border border-transparent hover:border-outline-variant transition-colors duration-150 cursor-pointer flex flex-col gap-space-xs" data-name="ShaderLab_02">
+<div class="flex items-center justify-between">
+<span class="font-label-md text-label-md text-on-surface truncate">ShaderLab_02</span>
+<div class="flex items-center gap-space-xs opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+<button class="w-5 h-5 rounded hover:bg-surface-variant text-on-surface-variant hover:text-on-surface flex items-center justify-center" title="Open Folder" type="button">
+<span class="material-symbols-outlined" data-icon="folder_open" style="font-size: 13px;">folder_open</span>
+</button>
+<button class="w-5 h-5 rounded hover:bg-error-container text-on-surface-variant hover:text-error flex items-center justify-center" title="Remove" type="button">
+<span class="material-symbols-outlined" data-icon="close" style="font-size: 13px;">close</span>
+</button>
+</div>
+</div>
+<span class="font-mono-sm text-mono-sm text-outline truncate">D:\Projects\ShaderLab_02</span>
+<span class="font-label-xs text-label-xs text-on-surface-variant">Edited 2 weeks ago</span>
+</div>
+</div>
+<div class="p-space-md border-t border-outline-variant bg-surface-container-lowest flex items-center justify-between">
+<span class="font-mono-sm text-mono-sm text-outline">rustc 1.82.0</span>
+<span class="font-mono-sm text-mono-sm text-primary">wgpu-dx12</span>
+</div>
+</aside>
+<main class="flex-1 flex flex-col min-w-0 bg-background">
+<div class="flex-1 overflow-y-auto p-space-xl flex flex-col gap-space-lg">
+<div class="flex items-center justify-between border-b border-outline-variant pb-space-md">
+<div>
+<h1 class="font-headline-lg text-headline-lg text-on-surface">Create New Project</h1>
+<p class="font-body-md text-body-md text-on-surface-variant mt-space-xs">Select a project template to initialize your workspace and <span class="font-mono-sm text-mono-sm text-primary">project.ron</span> manifest.</p>
+</div>
+<div class="flex items-center gap-space-sm">
+<span class="font-label-xs text-label-xs bg-surface-container-high text-on-surface-variant border border-outline-variant px-space-md py-space-xs rounded">3D ENGINE</span>
+<span class="font-label-xs text-label-xs bg-surface-container-high text-on-surface-variant border border-outline-variant px-space-md py-space-xs rounded">ECS</span>
+</div>
+</div>
+<div class="grid grid-cols-3 gap-space-lg" id="template-grid">
+<div class="template-card group rounded-lg bg-surface-container-high border-2 border-primary-container overflow-hidden flex flex-col cursor-pointer transition-colors duration-150" data-template="empty-3d">
+<div class="relative h-48 w-full bg-surface-container-lowest border-b border-outline-variant overflow-hidden">
+<img class="w-full h-full object-cover" data-alt="A clean, minimalist 3D game engine viewport showing a dark charcoal-slate atmospheric sky gradient fading into an infinite subtle steel-blue perspective grid floor. There are zero 3D objects or cubes in the scene, emphasizing an empty, distraction-free workspace. The lighting is low-key, matte, and technical, matching a dark industrial Digital Content Creation aesthetic with deep #121316 shadows and crisp #4a88c7 grid lines." src="https://lh3.googleusercontent.com/aida-public/AB6AXuBLR416Q8XrWlrZN-0xje4_6tFNqds0D5s8jpP75RQeVFdOupGFL_2nnYDubNAL8MH0ya5rp7eWio6LHiZy3sbhl_tUIbhnUAFaB7Qmn4KrzbI0csukXF74nk-UULGj4kYXVahW-Jm1taVP5cr0itbUHyTgKHS5DcMJ5f_UvjKN_tuhaQd2dbUGbpfji719O5QhxP5R8HhKHk8MXyo4mdJQqLjq-GANXfYbfIRDqU9Ht68dxV5RHOWMBEkmukUDlQ"/>
+<span class="absolute top-2 right-2 px-space-md py-space-xs rounded bg-primary-container text-on-primary-container font-label-xs text-label-xs tracking-wider">DEFAULT</span>
+</div>
+<div class="p-space-lg flex flex-col gap-space-xs flex-1">
+<div class="flex items-center justify-between">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">Empty 3D</h2>
+<span class="material-symbols-outlined text-primary" data-icon="check_circle" style="font-size: 16px;">check_circle</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant leading-relaxed">Clean 3D world with sky, grid, and editor camera — 0 demo cubes</p>
+</div>
+</div>
+<div class="template-card group rounded-lg bg-surface-container-high border border-outline-variant hover:border-outline overflow-hidden flex flex-col cursor-pointer transition-colors duration-150" data-template="starter-demo">
+<div class="relative h-48 w-full bg-surface-container-lowest border-b border-outline-variant overflow-hidden">
+<img class="w-full h-full object-cover" data-alt="A dark matte 3D game engine viewport showcasing a directional sun light casting soft shadows across a sleek metallic glTF calibration orb and geometric sample meshes on a dark neutral grid floor. The lighting is crisp and studio-grade against a deep #121316 charcoal background, with subtle steel-blue #4a88c7 rim highlights and clean technical rendering." src="https://lh3.googleusercontent.com/aida-public/AB6AXuANkOtes7ocnH29h8CzeOfN583y5-EGvPwsoxS5WbQ6jzIWp9aui1tABbia-HK-Vt-MFWXVIVBw0PyVYZXIRj8rGoMaCflc_GtBkjDZYNBxosakZFq_uqH7BuPilhxr2t1uc3eOSa9gPLZmLEYmbceWGj5FL9ss5R9Y5-_MXKVnlPlk349QBF1IFsNjgtf7aaoVEL7c78JFEDMVgi7gHlYVMCd4doFINEAcxABcMP-KXakGDn15oeI2lRq08ydlzA"/>
+</div>
+<div class="p-space-lg flex flex-col gap-space-xs flex-1">
+<div class="flex items-center justify-between">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">Starter Demo</h2>
+<span class="material-symbols-outlined text-outline opacity-0 group-hover:opacity-100 transition-opacity" data-icon="radio_button_unchecked" style="font-size: 16px;">radio_button_unchecked</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant leading-relaxed">Basic directional lighting, sample meshes &amp; glTF orb</p>
+</div>
+</div>
+<div class="template-card group rounded-lg bg-surface-container-high border border-outline-variant hover:border-outline overflow-hidden flex flex-col cursor-pointer transition-colors duration-150" data-template="physics-playground">
+<div class="relative h-48 w-full bg-surface-container-lowest border-b border-outline-variant overflow-hidden">
+<img class="w-full h-full object-cover" data-alt="A technical 3D physics simulation viewport inside a dark matte game editor, displaying a flat ground collider plane with stacked rigid body crates, spheres, and wireframe collision bounds. Subtle steel-blue #4a88c7 and amber #f6bd52 debug vector arrows indicate gravity and contact normals against a deep #121316 charcoal background." src="https://lh3.googleusercontent.com/aida-public/AB6AXuBmFzsTYpOmhBAjzZi4rJgELUkJrG8zybysScLduMSSi6ot8Ku0BFBQ8v-tovTx3qaHe3g587763DaCKQYsNCzbkghRbYVy1LpZ16moCw6LoWNtLGR6mtZLhsW3zd4WtRaNSylfJX0fTTYaIwtGvResrpgkqReQS3twwiABYSeHYVqCIwkytnZqoKeuWrXjRndb-Le5-rtkR7JQFkzSOxuc3oJMcCF_at8KNtzB-zSoWnJFIYgL2fMGftUOM0uA1w"/>
+</div>
+<div class="p-space-lg flex flex-col gap-space-xs flex-1">
+<div class="flex items-center justify-between">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">Physics Playground</h2>
+<span class="material-symbols-outlined text-outline opacity-0 group-hover:opacity-100 transition-opacity" data-icon="radio_button_unchecked" style="font-size: 16px;">radio_button_unchecked</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant leading-relaxed">Ground collider, rigid bodies &amp; physics simulation</p>
+</div>
+</div>
+</div>
+</div>
+<section class="bg-surface-container-low border-t border-outline-variant p-space-xl flex flex-col gap-space-lg shrink-0">
+<div class="grid grid-cols-12 gap-space-lg items-end">
+<div class="col-span-4 flex flex-col gap-space-xs">
+<label class="font-label-sm text-label-sm text-on-surface-variant" for="project-name">Project Name</label>
+<input class="h-[28px] px-space-md bg-surface-container-lowest border border-outline-variant rounded font-body-md text-body-md text-on-surface focus:outline-none focus:border-primary-container transition-colors duration-150" id="project-name" type="text" value="MyNewGame"/>
+</div>
+<div class="col-span-8 flex flex-col gap-space-xs">
+<label class="font-label-sm text-label-sm text-on-surface-variant" for="project-location">Location</label>
+<div class="flex items-center gap-space-sm">
+<input class="flex-1 h-[28px] px-space-md bg-surface-container-lowest border border-outline-variant rounded font-mono-md text-mono-md text-on-surface focus:outline-none focus:border-primary-container transition-colors duration-150" id="project-location" type="text" value="D:\Projects\GameProject"/>
+<button class="h-[28px] px-space-lg rounded bg-surface-container-high hover:bg-surface-variant border border-outline-variant text-on-surface font-label-sm text-label-sm transition-colors duration-150" type="button">
+                Browse...
+              </button>
+</div>
+</div>
+</div>
+<div class="flex items-center justify-between pt-space-sm border-t border-outline-variant">
+<div class="flex items-center gap-space-md min-w-0">
+<span class="font-label-xs text-label-xs text-on-surface-variant uppercase tracking-wider shrink-0">Manifest</span>
+<code class="font-mono-md text-mono-md text-primary bg-surface-container-lowest border border-outline-variant px-space-md py-space-xs rounded truncate" id="manifest-preview">D:\Projects\GameProject\MyNewGame\project.ron</code>
+</div>
+<div class="flex items-center gap-space-md shrink-0">
+<button class="h-[28px] px-space-xl rounded bg-surface-container-high hover:bg-surface-variant border border-outline-variant text-on-surface font-label-md text-label-md transition-colors duration-150" type="button">
+              Cancel
+            </button>
+<button class="h-[28px] px-space-xl rounded bg-primary-container hover:bg-primary text-on-primary-container font-label-md text-label-md flex items-center gap-space-sm transition-colors duration-150" type="button">
+<span class="material-symbols-outlined" data-icon="add" style="font-size: 16px;">add</span>
+<span>Create Project</span>
+</button>
+</div>
+</div>
+</section>
+</main>
+</div>
+<script>
+    (function () {
+      const nameInput = document.getElementById('project-name');
+      const locationInput = document.getElementById('project-location');
+      const manifestPreview = document.getElementById('manifest-preview');
+      const filterInput = document.getElementById('recent-filter');
+      const projectItems = document.querySelectorAll('.project-item');
+      const projectCount = document.getElementById('project-count');
+      const templateCards = document.querySelectorAll('.template-card');
+      const navTabs = document.querySelectorAll('#top-nav-tabs button');
+
+      function updateManifest() {
+        const loc = (locationInput.value || '').replace(/[\\/]+$/, '');
+        const name = (nameInput.value || '').trim();
+        manifestPreview.textContent = loc && name ? `${loc}\\${name}\\project.ron` : 'project.ron';
+      }
+
+      nameInput.addEventListener('input', updateManifest);
+      locationInput.addEventListener('input', updateManifest);
+
+      filterInput.addEventListener('input', function () {
+        const q = this.value.trim().toLowerCase();
+        let visible = 0;
+        projectItems.forEach((item) => {
+          const name = (item.getAttribute('data-name') || '').toLowerCase();
+          const match = name.includes(q);
+          item.style.display = match ? 'flex' : 'none';
+          if (match) visible++;
+        });
+        projectCount.textContent = String(visible);
+      });
+
+      templateCards.forEach((card) => {
+        card.addEventListener('click', function () {
+          templateCards.forEach((c) => {
+            c.classList.remove('border-2', 'border-primary-container');
+            c.classList.add('border', 'border-outline-variant');
+          });
+          this.classList.remove('border', 'border-outline-variant');
+          this.classList.add('border-2', 'border-primary-container');
+        });
+      });
+
+      navTabs.forEach((tab) => {
+        tab.addEventListener('click', function () {
+          navTabs.forEach((t) => {
+            t.classList.remove('text-primary', 'dark:text-primary', 'border-primary', 'dark:border-primary');
+            t.classList.add('text-on-surface-variant', 'dark:text-on-surface-variant', 'border-transparent');
+          });
+          this.classList.remove('text-on-surface-variant', 'dark:text-on-surface-variant', 'border-transparent');
+          this.classList.add('text-primary', 'dark:text-primary', 'border-primary', 'dark:border-primary');
+        });
+      });
+    })();
+  </script>
+</body></html>

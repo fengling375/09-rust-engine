@@ -270,6 +270,16 @@ pub enum EditorRequest {
         layer_mask: u32,
         include_sensors: bool,
     },
+    LoadTemplateScene {
+        template: String,
+    },
+    FocusSelected,
+    SetCameraPreset {
+        preset: String,
+    },
+    SetGizmoActiveAxis {
+        axis: u32,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
