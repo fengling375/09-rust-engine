@@ -37,9 +37,33 @@ impl UndoEntry {
 }
 
 #[derive(Debug, Clone)]
+pub struct UndoBatch {
+    #[allow(dead_code)]
+    pub label: String,
+    pub ops: Vec<UndoEntry>,
+}
+
+impl UndoBatch {
+    pub fn single(entry: UndoEntry) -> Self {
+        Self {
+            label: entry.label.clone(),
+            ops: vec![entry],
+        }
+    }
+
+    pub fn to_undo_requests(&self) -> Vec<EditorRequest> {
+        self.ops.iter().rev().map(UndoEntry::to_undo_request).collect()
+    }
+
+    pub fn to_redo_requests(&self) -> Vec<EditorRequest> {
+        self.ops.iter().map(UndoEntry::to_redo_request).collect()
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct UndoStack {
-    undo_stack: Vec<UndoEntry>,
-    redo_stack: Vec<UndoEntry>,
+    undo_stack: Vec<UndoBatch>,
+    redo_stack: Vec<UndoBatch>,
     max_entries: usize,
 }
 
@@ -59,23 +83,40 @@ impl UndoStack {
     }
 
     pub fn push(&mut self, entry: UndoEntry) {
+        self.push_batch(UndoBatch::single(entry));
+    }
+
+    pub fn push_batch(&mut self, batch: UndoBatch) {
+        if batch.ops.is_empty() {
+            return;
+        }
         self.redo_stack.clear();
         if self.undo_stack.len() >= self.max_entries {
             self.undo_stack.remove(0);
         }
-        self.undo_stack.push(entry);
+        self.undo_stack.push(batch);
     }
 
+    pub fn undo_batch(&mut self) -> Option<UndoBatch> {
+        let batch = self.undo_stack.pop()?;
+        self.redo_stack.push(batch.clone());
+        Some(batch)
+    }
+
+    pub fn redo_batch(&mut self) -> Option<UndoBatch> {
+        let batch = self.redo_stack.pop()?;
+        self.undo_stack.push(batch.clone());
+        Some(batch)
+    }
+
+    #[allow(dead_code)]
     pub fn undo(&mut self) -> Option<UndoEntry> {
-        let entry = self.undo_stack.pop()?;
-        self.redo_stack.push(entry.clone());
-        Some(entry)
+        self.undo_batch().and_then(|mut b| b.ops.pop())
     }
 
+    #[allow(dead_code)]
     pub fn redo(&mut self) -> Option<UndoEntry> {
-        let entry = self.redo_stack.pop()?;
-        self.undo_stack.push(entry.clone());
-        Some(entry)
+        self.redo_batch().and_then(|mut b| b.ops.pop())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -175,5 +216,31 @@ mod tests {
         let oldest = stack.undo().unwrap();
         assert_eq!(oldest.label, "Step 2");
         assert!(stack.undo().is_none());
+    }
+
+    #[test]
+    fn batch_undo_redo_reverts_all_entities_atomically() {
+        let mut stack = UndoStack::default();
+        let ops: Vec<UndoEntry> = (1..=5)
+            .map(|id| UndoEntry {
+                label: format!("Move {id}"),
+                entity_bits: id,
+                type_path: "engine_sdk::Transform3D".to_string(),
+                field_name: "translation".to_string(),
+                before: FieldValueDto::Vec3([0.0, 0.0, 0.0]),
+                after: FieldValueDto::Vec3([2.0, 0.0, 0.0]),
+            })
+            .collect();
+        stack.push_batch(UndoBatch {
+            label: "Multi Move (5)".to_string(),
+            ops,
+        });
+        assert_eq!(stack.undo_len(), 1);
+        let batch = stack.undo_batch().expect("undo batch");
+        assert_eq!(batch.to_undo_requests().len(), 5);
+        assert_eq!(stack.undo_len(), 0);
+        assert_eq!(stack.redo_len(), 1);
+        let redone = stack.redo_batch().expect("redo batch");
+        assert_eq!(redone.to_redo_requests().len(), 5);
     }
 }

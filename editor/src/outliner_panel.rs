@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
@@ -11,6 +11,7 @@ use gpui::{
 use crate::i18n::{I18nCatalog, MsgKey};
 use crate::ipc_client::IpcSnapshot;
 use crate::theme;
+use crate::workspace_state::{SelectionMode, SelectionSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutlinerFilter {
@@ -50,6 +51,7 @@ fn hierarchy_depth(entities: &[engine_ipc::EntitySummary], start_parent: Option<
 pub fn render_outliner_panel(
     snap: &IpcSnapshot,
     filter_cell: &Rc<Cell<OutlinerFilter>>,
+    selection: &Rc<RefCell<SelectionSet>>,
     i18n: &I18nCatalog,
     tx: &Sender<EditorRequest>,
 ) -> AnyElement {
@@ -106,6 +108,8 @@ pub fn render_outliner_panel(
         .flex_col();
 
     let selected_bits = snap.scene.selected_entity_bits;
+    let sel_snapshot = selection.borrow().clone();
+    let multi_sel_count = sel_snapshot.len();
     let mut shown = 0usize;
 
     for (idx, ent) in snap.scene.featured_entities.iter().enumerate() {
@@ -119,19 +123,26 @@ pub fn render_outliner_panel(
         }
         shown += 1;
 
-        let is_selected = ent.entity_bits == selected_bits;
+        let is_primary =
+            sel_snapshot.primary == Some(ent.entity_bits) || ent.entity_bits == selected_bits;
+        let is_secondary = !is_primary && sel_snapshot.contains(ent.entity_bits);
         let (tag, tag_color) = kind_badge(&ent.kind);
         let bits = ent.entity_bits;
         let vis = ent.visible;
         let tx_select = tx.clone();
         let tx_vis = tx.clone();
-        let row_bg = if is_selected {
+        let sel_click = Rc::clone(selection);
+        let row_bg = if is_primary {
             theme::ACCENT_TINT_BG
+        } else if is_secondary {
+            0x232a36
         } else {
             theme::BG_PANEL
         };
-        let left_bar = if is_selected {
+        let left_bar = if is_primary {
             theme::ACCENT_STEEL
+        } else if is_secondary {
+            0x6b8eb8
         } else {
             theme::BG_PANEL
         };
@@ -158,8 +169,19 @@ pub fn render_outliner_panel(
             .border_color(rgb(left_bar))
             .hover(|s| s.bg(rgb(theme::BG_HOVER)))
             .cursor_pointer()
-            .on_click(move |_, _, _| {
-                let _ = tx_select.send(EditorRequest::SelectEntity { entity_bits: bits });
+            .on_click(move |ev, _, _| {
+                let mods = ev.modifiers();
+                let mode = if mods.control {
+                    SelectionMode::Toggle
+                } else if mods.shift {
+                    SelectionMode::Add
+                } else {
+                    SelectionMode::Replace
+                };
+                let next_primary = sel_click.borrow_mut().apply(bits, mode);
+                if let Some(p) = next_primary {
+                    let _ = tx_select.send(EditorRequest::SelectEntity { entity_bits: p });
+                }
             })
             .child(
                 div()
@@ -300,6 +322,7 @@ pub fn render_outliner_panel(
                         })
                         .child({
                             let tx_del = tx.clone();
+                            let sel_del = Rc::clone(selection);
                             div()
                                 .id("outliner_btn_del")
                                 .px(px(5.0))
@@ -315,13 +338,25 @@ pub fn render_outliner_panel(
                                 .hover(|s| s.bg(rgb(theme::BG_HOVER)))
                                 .cursor_pointer()
                                 .on_click(move |_, _, _| {
-                                    if selected_bits != 0 {
+                                    let targets: Vec<u64> = sel_del.borrow().iter().collect();
+                                    if !targets.is_empty() {
+                                        for target in targets {
+                                            let _ = tx_del.send(EditorRequest::DespawnEntity {
+                                                entity_bits: target,
+                                            });
+                                        }
+                                        sel_del.borrow_mut().clear();
+                                    } else if selected_bits != 0 {
                                         let _ = tx_del.send(EditorRequest::DespawnEntity {
                                             entity_bits: selected_bits,
                                         });
                                     }
                                 })
-                                .child(i18n.text(MsgKey::OutlinerDel))
+                                .child(if multi_sel_count > 1 {
+                                    format!("{} ({multi_sel_count})", i18n.text(MsgKey::OutlinerDel))
+                                } else {
+                                    i18n.text(MsgKey::OutlinerDel)
+                                })
                         })
                         .child(
                             div()

@@ -4,12 +4,18 @@
 //! All audio voices, ring buffer, and `!Send` WASAPI `cpal::Stream` thread stay strictly
 //! plugin-local and are joined/dropped inside `on_unload` before `FreeLibrary`.
 
+mod audio_assets;
+
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use audio_assets::{
+    AtomicBusBank, AudioBusKind, AudioBusParams, AudioClipCache, ClipVoice, mix_bus_voices,
+};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use engine_sdk::*;
@@ -45,8 +51,55 @@ struct AudioOutputHandle {
 // Kept plugin-local (NOT registered as World resources) so DLL unload never leaves
 // a dangling TypeId / ComponentDescriptor / drop vtable inside Host's `World`.
 static MIXER_VOICES: Mutex<Vec<ActiveVoice>> = Mutex::new(Vec::new());
+static CLIP_VOICES: Mutex<Vec<ClipVoice>> = Mutex::new(Vec::new());
+static CLIP_CACHE: Mutex<Option<AudioClipCache>> = Mutex::new(None);
+static BUS_BANK: LazyLock<AtomicBusBank> = LazyLock::new(AtomicBusBank::new);
 static AUDIO_RING: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::new());
 static AUDIO_THREAD: Mutex<Option<AudioOutputHandle>> = Mutex::new(None);
+
+fn reset_bus_bank() {
+    for bus in [
+        AudioBusKind::Master,
+        AudioBusKind::Bgm,
+        AudioBusKind::Sfx,
+        AudioBusKind::Ui,
+        AudioBusKind::Voice,
+    ] {
+        BUS_BANK.set(bus, AudioBusParams::default());
+    }
+}
+
+fn handle_bus_control_command(cmd: &str) -> bool {
+    let Some(rest) = cmd.strip_prefix("bus:") else {
+        return false;
+    };
+    let mut parts = rest.splitn(2, ':');
+    let (Some(bus_name), Some(kv)) = (parts.next(), parts.next()) else {
+        return true;
+    };
+    let Some(bus) = AudioBusKind::from_str_name(bus_name) else {
+        return true;
+    };
+    let mut params = BUS_BANK.get(bus);
+    if let Some((key, val)) = kv.split_once('=') {
+        match key {
+            "gain" => {
+                if let Ok(db) = val.parse::<f32>() {
+                    params.gain_db = db;
+                }
+            }
+            "mute" => {
+                params.muted = matches!(val, "1" | "true" | "on");
+            }
+            "solo" => {
+                params.solo = matches!(val, "1" | "true" | "on");
+            }
+            _ => {}
+        }
+        BUS_BANK.set(bus, params);
+    }
+    true
+}
 
 fn build_output_stream(
     device: &cpal::Device,
@@ -299,7 +352,53 @@ fn spatial_mix_system(
     let left_g = ((1.0 - pan) * 0.5).sqrt();
     let right_g = ((1.0 + pan) * 0.5).sqrt();
 
+    let Ok(mut clip_voices) = CLIP_VOICES.lock() else {
+        return;
+    };
+    let Ok(mut clip_cache_guard) = CLIP_CACHE.lock() else {
+        return;
+    };
+    let clip_cache = clip_cache_guard.get_or_insert_with(AudioClipCache::new);
+
     for msg in messages.read() {
+        if handle_bus_control_command(&msg.clip_name) {
+            continue;
+        }
+        if let Some(wav_path) = msg.clip_name.strip_prefix("load_wav:") {
+            match clip_cache.load_from_file(Path::new(wav_path.trim())) {
+                Ok(id) => println!("[plugin_spatial_audio] Loaded external WAV clip id={}", id.0),
+                Err(e) => eprintln!("[plugin_spatial_audio] WARN: load_wav failed: {e}"),
+            }
+            continue;
+        }
+        if let Some(rest) = msg.clip_name.strip_prefix("play_wav:") {
+            if let Some((bus_str, path_str)) = rest.split_once(':') {
+                let bus = AudioBusKind::from_str_name(bus_str).unwrap_or(AudioBusKind::Sfx);
+                match clip_cache.load_from_file(Path::new(path_str.trim())) {
+                    Ok(id) => {
+                        if let Ok(pcm) = clip_cache.acquire(id) {
+                            if clip_voices.len() >= MAX_VOICES {
+                                let dropped = clip_voices.remove(0);
+                                clip_cache.release(dropped.clip_id);
+                            }
+                            clip_voices.push(ClipVoice {
+                                clip_id: id,
+                                pcm,
+                                bus,
+                                gain_linear: msg.volume.clamp(0.0, 2.0),
+                                pan: 0.0,
+                                cursor_frame: 0,
+                                looping: false,
+                                active: true,
+                            });
+                            telemetry.voices_triggered += 1;
+                        }
+                    }
+                    Err(e) => eprintln!("[plugin_spatial_audio] WARN: play_wav failed: {e}"),
+                }
+            }
+            continue;
+        }
         let freq_hz = if msg.clip_name == "physics_bounce" {
             220.0
         } else {
@@ -323,9 +422,10 @@ fn spatial_mix_system(
 
     let mut peak: f32 = 0.0;
     let phase_inc_scale = std::f32::consts::TAU / SAMPLE_RATE as f32;
-    let mut ring_guard = AUDIO_RING.lock().ok();
+    let sfx_bus_gain = BUS_BANK.effective_linear_gain(AudioBusKind::Sfx);
+    let mut tick_mix = [0.0_f32; MIX_FRAMES_PER_TICK * 2];
 
-    for _frame in 0..MIX_FRAMES_PER_TICK {
+    for frame in 0..MIX_FRAMES_PER_TICK {
         let mut left = 0.0_f32;
         let mut right = 0.0_f32;
 
@@ -334,7 +434,11 @@ fn spatial_mix_system(
                 continue;
             }
             let env = (v.remaining_frames as f32 / v.total_frames as f32).powf(1.5);
-            let s = (v.phase.sin() + 0.35 * (2.0 * v.phase).sin()) * env * v.gain * v.atten;
+            let s = (v.phase.sin() + 0.35 * (2.0 * v.phase).sin())
+                * env
+                * v.gain
+                * v.atten
+                * sfx_bus_gain;
             left += s * v.left_g;
             right += s * v.right_g;
 
@@ -344,9 +448,16 @@ fn spatial_mix_system(
             }
             v.remaining_frames -= 1;
         }
+        tick_mix[frame * 2] = left;
+        tick_mix[frame * 2 + 1] = right;
+    }
 
-        let l = left.clamp(-1.0, 1.0);
-        let r = right.clamp(-1.0, 1.0);
+    mix_bus_voices(&mut clip_voices, &BUS_BANK, &mut tick_mix);
+
+    let mut ring_guard = AUDIO_RING.lock().ok();
+    for frame in 0..MIX_FRAMES_PER_TICK {
+        let l = tick_mix[frame * 2].clamp(-1.0, 1.0);
+        let r = tick_mix[frame * 2 + 1].clamp(-1.0, 1.0);
         peak = peak.max(l.abs()).max(r.abs());
 
         if let Some(ref mut ring) = ring_guard {
@@ -370,6 +481,14 @@ fn spatial_mix_system(
     }
 
     voices.retain(|v| v.remaining_frames > 0);
+    clip_voices.retain(|v| {
+        if !v.active {
+            clip_cache.release(v.clip_id);
+            false
+        } else {
+            true
+        }
+    });
 
     let peak_db = if peak > 1e-5 {
         20.0 * peak.log10()
@@ -390,7 +509,7 @@ fn spatial_mix_system(
         .unwrap_or((false, 0));
 
     telemetry.mixed_frames += MIX_FRAMES_PER_TICK as u64;
-    telemetry.active_voices = voices.len() as u32;
+    telemetry.active_voices = (voices.len() + clip_voices.len()) as u32;
     telemetry.last_peak_db = peak_db;
     telemetry.spatial_attenuation = atten;
     telemetry.device_active = dev_active;
@@ -417,15 +536,22 @@ extern "C-unwind" fn register_types(_registry: &mut bevy_reflect::TypeRegistry) 
 
 #[inline(never)]
 extern "C-unwind" fn on_load(_world: &mut World) {
+    reset_bus_bank();
     if let Ok(mut v) = MIXER_VOICES.lock() {
         v.clear();
+    }
+    if let Ok(mut cv) = CLIP_VOICES.lock() {
+        cv.clear();
+    }
+    if let Ok(mut cc) = CLIP_CACHE.lock() {
+        *cc = Some(AudioClipCache::new());
     }
     if let Ok(mut r) = AUDIO_RING.lock() {
         r.clear();
     }
     spawn_audio_thread();
     println!(
-        "[plugin_spatial_audio] Loaded 3D DSP mixer + cpal output (sr={SAMPLE_RATE}Hz, frames/tick={MIX_FRAMES_PER_TICK})"
+        "[plugin_spatial_audio] Loaded 3D DSP + 5-bus WAV mixer + cpal output (sr={SAMPLE_RATE}Hz, frames/tick={MIX_FRAMES_PER_TICK})"
     );
 }
 
@@ -440,9 +566,19 @@ extern "C-unwind" fn on_unload(_world: &mut World) {
     if let Ok(mut v) = MIXER_VOICES.lock() {
         v.clear();
     }
+    if let Ok(mut cv) = CLIP_VOICES.lock() {
+        cv.clear();
+    }
+    if let Ok(mut cc) = CLIP_CACHE.lock() {
+        if let Some(cache) = cc.as_mut() {
+            cache.clear_all();
+        }
+        *cc = None;
+    }
     if let Ok(mut r) = AUDIO_RING.lock() {
         r.clear();
     }
+    reset_bus_bank();
     println!("[plugin_spatial_audio] Unloaded cleanly");
 }
 

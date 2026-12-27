@@ -28,9 +28,9 @@
 | **1080p 零拷贝视口帧率** | **200.0 FPS** | DX12 → DX11 零 CPU 回读，30s 连续缩放 254 次重建 0 黑帧 |
 | **渲染插件热重载** | **41.66 ms** | Host `SlotMap` 持久显存池 `creation_count = 1`，后处理与纹理零丢失 |
 | **游戏逻辑热重载** | **1.17 s ~ 1.46 s** | 16 线程 10,000 实体并行更新，27 次连续真实重编重载 0 崩溃 |
-| **静态单体发布包体积** | **8.43 MB** | `--features static-plugins` Thin-LTO，`dumpbin` 验证 0 外部 DLL 依赖 |
+| **静态单体发布包体积** | **8.71 MB** | `--features static-plugins` Thin-LTO（内嵌 CLI/MCP/5-Bus WAV 音频），`dumpbin` 验证 0 外部 DLL 依赖 |
 | **DX12 验证层错误** | **0** | 全程开启 `D3D12SDKLayers.dll` 校验 |
-| **测试与编译质量** | **54 / 54 通过 · 0 warnings** | 全工作区（39）+ 独立编辑器（15）+ Phase 8–9 契约测试（20）+ 静态 Release 均零警告 |
+| **测试与编译质量** | **88 / 88 通过 · 0 warnings** | 全工作区（58）+ 独立编辑器（30）+ 架构契约测试（20）+ 静态 Release 均零警告 |
 
 ---
 
@@ -125,9 +125,9 @@ pwsh -NoProfile -File .\scripts\verify_phase3c_static.ps1
 - [x] **Phase 5A–5C**：10-Pass 离屏 `Rgba16Float` HDR 后处理管线（3 级 Bloom 金字塔 + FXAA 3.11）、3 级联 CSM 方向光阴影、Radiance `.hdr` 环境贴图与 IBL
 - [x] **Phase 6A–6C**：glTF 2.0 骨骼蒙皮与 GPU LBS 动画状态机、Rapier3D 多碰撞体/层级掩码/传感器/射线检测、纯 Rust Win32 GUI 自解压安装包（`v0.6.0`）
 - [x] **Phase 7（`v0.7.0` 已完成）**：Project Hub 启动项目流（`Empty 3D` 默认 0 演示方块 + 光照天空与网格）、全中文 UE5 风格 Level Editor 布局、实体 3D 三轴 Gizmo（8 边圆柱 + 12 边圆锥，清深度自遮挡）、`1.03x` 外包选择线框与右上角带连线 XYZ 方位球（48/48 单测、静态 Release 与多模态视觉 QA 3/3 PASS）
-- [x] **Phase 8A（已完成）**：零额外依赖纯 `std` 资产目录文件监听与自动热重载（80ms 轮询 + 120ms 去抖 + 30/60/120ms 退避重试、`.glb`/配对 `.ktx2`/`.hdr`/`.wgsl` 热重载、`.ron` 脏场景保护、损坏回滚、防路径穿越与编辑器内容浏览器开关，54/54 单测 + 真机 DX12 `vram_creation_count=1` / `dx12_val_errs=0` PASS）
-- [ ] **Phase 8B–8E（规格与 API 契约已冻结）**：编辑器多选与布局持久化、外部 WAV/OGG 音频总线、**引擎原生 CLI 工具链**、**编辑器/引擎多语言（i18n，中/英切换）**（详见 [`docs/architecture/README.md`](docs/architecture/README.md)）
-- [ ] **Phase 9（规格与 API 契约已冻结）**：**引擎原生 MCP Server（BRP → MCP 闭环）** 与跨平台零拷贝视口（macOS `IOSurface` / Linux `DMA-BUF`）
+- [x] **Phase 8A–8E（全部已完成）**：零依赖资产目录监听自动热重载（8A）、编辑器多选/框选数学/枢轴切换/合并 Undo 批与原子 `layout.ron` 持久化（8B）、纯 `std` 外部 WAV 解码与 5 总线无锁音频混音（8C）、引擎原生无头 CLI（8D：`project/scene/asset/doctor/mcp` + `--json`）、编辑器多语言 i18n（8E：`zh-CN`/`en-US` 123 键 100% 覆盖 + `locales/*.ron` + 顶栏一键热切换）；**88/88 单测 0 告警**、SVH 100% 不变、静态单文件 **`8.71 MB`** 零 DLL PASS
+- [x] **Phase 9B（已完成）**：引擎原生 MCP Server（`engine_host mcp serve`，JSON-RPC 2.0 `2024-11-05` stdio ↔ DX12 Named Pipe BRP，8 个标准场景/材质/后处理/性能分析工具 + 路径穿越 jail 与边界校验，真机闭环 PASS）
+- [ ] **Phase 9A（规格与 API 契约已冻结）**：跨平台零拷贝视口后端（macOS `IOSurface` + Metal / Linux `DMA-BUF` + Vulkan，详见 [`docs/architecture/README.md`](docs/architecture/README.md)）
 
 ---
 

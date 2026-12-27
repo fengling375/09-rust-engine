@@ -2139,6 +2139,36 @@ fn run_script_mode(host: &mut EngineHost) {
                     Err(e) => println!("[ERR] export_audio_wav: {e}"),
                 }
             }
+            "audio_bus" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if parts.len() == 3 {
+                    let clip_name = format!("bus:{}:{}={}", parts[0], parts[1], parts[2]);
+                    host.world
+                        .resource_mut::<Messages<PlaySoundMessage>>()
+                        .write(PlaySoundMessage {
+                            clip_name,
+                            volume: 1.0,
+                        });
+                    println!("[OK] audio_bus bus={} {}={}", parts[0], parts[1], parts[2]);
+                } else {
+                    println!("[ERR] audio_bus expects: audio_bus <master|bgm|sfx|ui|voice> <gain|mute|solo> <val>");
+                }
+            }
+            "play_wav" => {
+                let mut parts = arg.splitn(2, ' ');
+                if let (Some(bus), Some(path)) = (parts.next(), parts.next()) {
+                    let clip_name = format!("play_wav:{}:{}", bus.trim(), path.trim());
+                    host.world
+                        .resource_mut::<Messages<PlaySoundMessage>>()
+                        .write(PlaySoundMessage {
+                            clip_name,
+                            volume: 1.0,
+                        });
+                    println!("[OK] play_wav bus={} path={}", bus.trim(), path.trim());
+                } else {
+                    println!("[ERR] play_wav expects: play_wav <bgm|sfx|ui|voice> <path.wav>");
+                }
+            }
             "reload_physics" => match host.reload_physics() {
                 Ok(_) => println!("[OK] reload_physics"),
                 Err(e) => println!("[ERR] reload_physics: {e}"),

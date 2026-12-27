@@ -12,6 +12,7 @@ mod project_hub;
 mod project_manifest;
 mod theme;
 mod undo;
+mod workspace_state;
 
 use std::cell::{Cell, RefCell};
 use std::env;
@@ -41,6 +42,10 @@ use project_manifest::{
     pick_folder_native,
 };
 use undo::{UndoEntry, UndoStack};
+use workspace_state::{
+    EditorLayoutConfig, SelectionSet, TransformPivot, default_layout_path, load_or_default,
+    save_layout_atomic,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppMode {
@@ -177,6 +182,10 @@ struct EditorViewportApp {
     pending_hub_actions: Rc<RefCell<Vec<HubAction>>>,
     active_project: Option<ActiveProject>,
     show_place_actors: bool,
+    layout_cfg: EditorLayoutConfig,
+    layout_path: PathBuf,
+    selection: Rc<RefCell<SelectionSet>>,
+    pivot_mode: TransformPivot,
     camera_preset: &'static str,
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     last_sent_size: (u32, u32),
@@ -266,6 +275,12 @@ impl EditorViewportApp {
                 .unwrap_or_else(i18n::load_saved_locale),
         );
         let _ = i18n.load_external_locales_dir(std::path::Path::new("locales"));
+        let layout_path = default_layout_path();
+        let (layout_cfg, layout_warn) = load_or_default(&layout_path);
+        if let Some(warn) = layout_warn {
+            eprintln!("[editor_gpui] WARN: {warn}");
+        }
+        let show_place_actors = !layout_cfg.left_collapsed;
 
         Self {
             ipc,
@@ -275,7 +290,11 @@ impl EditorViewportApp {
             hub,
             pending_hub_actions: Rc::new(RefCell::new(Vec::new())),
             active_project,
-            show_place_actors: true,
+            show_place_actors,
+            layout_cfg,
+            layout_path,
+            selection: Rc::new(RefCell::new(SelectionSet::new())),
+            pivot_mode: TransformPivot::BoundingCenter,
             camera_preset: "perspective",
             viewport_bounds: Rc::new(Cell::new(Bounds::default())),
             last_sent_size: (0, 0),
@@ -422,15 +441,23 @@ impl EditorViewportApp {
         });
     }
 
+    fn persist_layout(&self) {
+        let _ = save_layout_atomic(&self.layout_path, &self.layout_cfg);
+    }
+
     fn perform_undo(&mut self) {
-        if let Some(entry) = self.undo_stack.undo() {
-            self.ipc.send(entry.to_undo_request());
+        if let Some(batch) = self.undo_stack.undo_batch() {
+            for req in batch.to_undo_requests() {
+                self.ipc.send(req);
+            }
         }
     }
 
     fn perform_redo(&mut self) {
-        if let Some(entry) = self.undo_stack.redo() {
-            self.ipc.send(entry.to_redo_request());
+        if let Some(batch) = self.undo_stack.redo_batch() {
+            for req in batch.to_redo_requests() {
+                self.ipc.send(req);
+            }
         }
     }
 
@@ -484,13 +511,36 @@ impl EditorViewportApp {
             }
             if ev.keystroke.key.eq_ignore_ascii_case("s") {
                 let path = self.current_scene_save_path();
+                self.layout_cfg.last_scene_path = Some(path.clone());
+                self.persist_layout();
                 self.ipc.send(EditorRequest::SaveScene { path });
+                cx.stop_propagation();
+                return;
+            }
+            if ev.keystroke.key.eq_ignore_ascii_case("a") {
+                let snap = self.ipc.snapshot();
+                let filter = self.outliner_filter.get();
+                let ids: Vec<u64> = snap
+                    .scene
+                    .featured_entities
+                    .iter()
+                    .filter(|e| match filter {
+                        OutlinerFilter::All => true,
+                        OutlinerFilter::Scene => e.kind != "sim",
+                        OutlinerFilter::Sim => e.kind == "sim",
+                    })
+                    .map(|e| e.entity_bits)
+                    .collect();
+                self.selection.borrow_mut().select_all(ids);
+                if let Some(p) = self.selection.borrow().primary {
+                    self.ipc.send(EditorRequest::SelectEntity { entity_bits: p });
+                }
                 cx.stop_propagation();
                 return;
             }
         }
 
-        // When RMB is NOT held, Q/W/E/R switch gizmo tools and F focuses selected entity.
+        // When RMB is NOT held, Q/W/E/R switch gizmo tools, '.' toggles pivot, and F focuses.
         if !self.rmb_dragging {
             match ev.keystroke.key.to_ascii_lowercase().as_str() {
                 "q" => {
@@ -513,16 +563,30 @@ impl EditorViewportApp {
                     cx.stop_propagation();
                     return;
                 }
+                "." | "period" => {
+                    self.pivot_mode = self.pivot_mode.toggle();
+                    cx.stop_propagation();
+                    return;
+                }
                 "f" => {
                     self.ipc.send(EditorRequest::FocusSelected);
                     cx.stop_propagation();
                     return;
                 }
                 "delete" | "backspace" => {
-                    let bits = self.ipc.snapshot().scene.selected_entity_bits;
-                    if bits != 0 {
-                        self.ipc
-                            .send(EditorRequest::DespawnEntity { entity_bits: bits });
+                    let targets: Vec<u64> = self.selection.borrow().iter().collect();
+                    if !targets.is_empty() {
+                        for bits in targets {
+                            self.ipc
+                                .send(EditorRequest::DespawnEntity { entity_bits: bits });
+                        }
+                        self.selection.borrow_mut().clear();
+                    } else {
+                        let bits = self.ipc.snapshot().scene.selected_entity_bits;
+                        if bits != 0 {
+                            self.ipc
+                                .send(EditorRequest::DespawnEntity { entity_bits: bits });
+                        }
                     }
                     cx.stop_propagation();
                     return;
@@ -1257,6 +1321,8 @@ impl Render for EditorViewportApp {
                 action_btn("btn_toggle_place", self.i18n.text(MsgKey::BtnPlaceActors), self.show_place_actors).on_click(
                     cx.listener(|this, _, _, _| {
                         this.show_place_actors = !this.show_place_actors;
+                        this.layout_cfg.left_collapsed = !this.show_place_actors;
+                        this.persist_layout();
                     }),
                 ),
             )
@@ -1534,16 +1600,36 @@ impl Render for EditorViewportApp {
                 .child(vp_tool_btn("vp_tool_r", "R", GizmoTool::Scale))
                 .child(
                     div()
+                        .id("vp_pivot_btn")
                         .h(px(20.0))
                         .px(px(6.0))
                         .rounded(px(3.0))
                         .bg(rgb(theme::BG_PANEL))
+                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
                         .flex()
                         .items_center()
                         .font_family(theme::MONO_FONT)
                         .text_size(px(10.0))
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child(self.i18n.text(MsgKey::VpWorld)),
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.pivot_mode = this.pivot_mode.toggle();
+                        }))
+                        .child({
+                            let is_en = matches!(self.i18n.active_locale(), LocaleId::EnUs);
+                            let p_lbl = match (self.pivot_mode, is_en) {
+                                (TransformPivot::BoundingCenter, true) => "Center",
+                                (TransformPivot::BoundingCenter, false) => "中心",
+                                (TransformPivot::PrimaryEntity, true) => "Primary",
+                                (TransformPivot::PrimaryEntity, false) => "主实体",
+                            };
+                            let sel_n = self.selection.borrow().len();
+                            if sel_n > 1 {
+                                format!("{}·{p_lbl} ({sel_n})", self.i18n.text(MsgKey::VpWorld))
+                            } else {
+                                format!("{}·{p_lbl}", self.i18n.text(MsgKey::VpWorld))
+                            }
+                        }),
                 )
                 .child(
                     div()
@@ -1717,9 +1803,21 @@ impl Render for EditorViewportApp {
                 .child(status_label),
         );
 
+        let host_sel = if snap.scene.selected_entity_bits != 0 {
+            Some(snap.scene.selected_entity_bits)
+        } else {
+            None
+        };
+        self.selection.borrow_mut().sync_from_host_primary(host_sel);
+
         let tx = self.ipc.sender();
-        let outliner =
-            outliner_panel::render_outliner_panel(&snap, &self.outliner_filter, &self.i18n, &tx);
+        let outliner = outliner_panel::render_outliner_panel(
+            &snap,
+            &self.outliner_filter,
+            &self.selection,
+            &self.i18n,
+            &tx,
+        );
         let inspector = hot_panel::render_inspector_panel(&snap, &self.i18n, &tx);
         let bottom = bottom_panel::render_bottom_area(
             &snap,
@@ -1734,7 +1832,7 @@ impl Render for EditorViewportApp {
         );
 
         let right_dock = div()
-            .w(px(312.0))
+            .w(px(self.layout_cfg.right_panel_width))
             .h_full()
             .bg(rgb(theme::BG_PANEL))
             .border_l_1()
