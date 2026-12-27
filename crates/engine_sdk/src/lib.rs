@@ -301,6 +301,7 @@ pub fn register_core_sdk_types(reg: &mut bevy_reflect::TypeRegistry) {
     reg.register::<Collider3D>();
     reg.register::<CharacterController3D>();
     reg.register::<NavAgent3D>();
+    reg.register::<BehaviorTreeAgent>();
     reg.register::<AudioEmitter3D>();
     reg.register::<SkeletalAnimator>();
 }
@@ -508,6 +509,38 @@ impl NavMeshState {
             .push(NavMeshQueryRequest { id, start, goal });
         id
     }
+}
+
+#[derive(Component, bevy_reflect::Reflect, Debug, Clone, PartialEq)]
+#[reflect(Component, Default)]
+pub struct BehaviorTreeAgent {
+    pub graph_name: String,
+    pub enabled: bool,
+    pub last_status: String,
+    pub last_action: String,
+    pub ticks_executed: u64,
+}
+
+impl Default for BehaviorTreeAgent {
+    fn default() -> Self {
+        Self {
+            graph_name: "patrol_and_chase".to_string(),
+            enabled: true,
+            last_status: "Idle".to_string(),
+            last_action: String::new(),
+            ticks_executed: 0,
+        }
+    }
+}
+
+#[derive(Resource, Default, Debug)]
+pub struct BehaviorGraphMetrics {
+    pub active_agents: u32,
+    pub total_ticks: u64,
+    pub actions_fired: u64,
+    pub sounds_emitted: u64,
+    pub global_floats: std::collections::HashMap<String, f32>,
+    pub global_bools: std::collections::HashMap<String, bool>,
 }
 
 impl Default for RuntimeHudState {

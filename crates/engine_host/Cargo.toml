@@ -12,6 +12,7 @@ static-plugins = [
     "dep:plugin_input",
     "dep:plugin_runtime_ui",
     "dep:plugin_navmesh",
+    "dep:plugin_behavior_graph",
     "dep:plugin_render",
     "dep:plugin_mock_audio",
     "dep:plugin_spatial_audio",
@@ -20,6 +21,7 @@ static-plugins = [
     "plugin_input/static-link",
     "plugin_runtime_ui/static-link",
     "plugin_navmesh/static-link",
+    "plugin_behavior_graph/static-link",
     "plugin_render/static-link",
     "plugin_mock_audio/static-link",
     "plugin_spatial_audio/static-link",
@@ -34,6 +36,7 @@ plugin_physics = { path = "../plugin_physics", optional = true, default-features
 plugin_input = { path = "../plugin_input", optional = true, default-features = false }
 plugin_runtime_ui = { path = "../plugin_runtime_ui", optional = true, default-features = false }
 plugin_navmesh = { path = "../plugin_navmesh", optional = true, default-features = false }
+plugin_behavior_graph = { path = "../plugin_behavior_graph", optional = true, default-features = false }
 plugin_render = { path = "../plugin_render", optional = true, default-features = false }
 plugin_mock_audio = { path = "../plugin_mock_audio", optional = true, default-features = false }
 plugin_spatial_audio = { path = "../plugin_spatial_audio", optional = true, default-features = false }

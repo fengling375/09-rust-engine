@@ -538,6 +538,7 @@ dependencies = [
  "engine_render_sdk",
  "engine_sdk",
  "libloading 0.9.1",
+ "plugin_behavior_graph",
  "plugin_input",
  "plugin_logic",
  "plugin_mock_audio",
@@ -1411,6 +1412,13 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "plugin_behavior_graph"
+version = "0.7.0"
+dependencies = [
+ "engine_sdk",
+]
 
 [[package]]
 name = "plugin_input"

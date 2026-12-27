@@ -113,6 +113,7 @@ struct EngineHost {
     input_plugin: Option<LoadedPlugin>,
     runtime_ui_plugin: Option<LoadedPlugin>,
     navmesh_plugin: Option<LoadedPlugin>,
+    behavior_graph_plugin: Option<LoadedPlugin>,
     audio_plugin: Option<LoadedPlugin>,
     spatial_audio_plugin: Option<LoadedPlugin>,
     render_runtime: Option<RenderRuntime>,
@@ -201,6 +202,7 @@ impl EngineHost {
             ..Default::default()
         });
         world.insert_resource(NavMeshState::default());
+        world.insert_resource(BehaviorGraphMetrics::default());
         world.insert_resource(SpatialAudioTelemetry::default());
         world.insert_resource(SpatialAudioBuffer::default());
         world.insert_resource(PanicTrigger::default());
@@ -291,6 +293,7 @@ impl EngineHost {
             input_plugin: None,
             runtime_ui_plugin: None,
             navmesh_plugin: None,
+            behavior_graph_plugin: None,
             audio_plugin: None,
             spatial_audio_plugin: None,
             render_runtime: None,
@@ -377,6 +380,7 @@ impl EngineHost {
                 "plugin_input" => static_plugins::input_vtable(),
                 "plugin_runtime_ui" => static_plugins::runtime_ui_vtable(),
                 "plugin_navmesh" => static_plugins::navmesh_vtable(),
+                "plugin_behavior_graph" => static_plugins::behavior_graph_vtable(),
                 "plugin_mock_audio" => static_plugins::mock_audio_vtable(),
                 "plugin_spatial_audio" => static_plugins::spatial_audio_vtable(),
                 other => return Err(format!("unknown static plugin: {other}")),
@@ -828,6 +832,11 @@ impl EngineHost {
                 (p.vtable.register_systems)(&mut self.schedule);
             }));
         }
+        if let Some(ref p) = self.behavior_graph_plugin {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (p.vtable.register_systems)(&mut self.schedule);
+            }));
+        }
         if let Some(ref p) = self.audio_plugin {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (p.vtable.register_systems)(&mut self.schedule);
@@ -846,6 +855,14 @@ impl EngineHost {
     }
 
     fn toggle_input(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.behavior_graph_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.navmesh_plugin.take() {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (old.vtable.on_unload)(&mut self.world);
@@ -885,7 +902,39 @@ impl EngineHost {
         }
     }
 
+    fn toggle_behavior_graph(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.behavior_graph_plugin.take() {
+            self.schedule = Schedule::default();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+            self.rebuild_schedule();
+            println!("[engine_host] Behavior graph plugin detached");
+            self.scene_bridge.push_log("Behavior graph plugin detached");
+            Ok(false)
+        } else {
+            let path = self.default_plugin_path("plugin_behavior_graph");
+            let loaded = self.load_plugin_from_path(&path, "plugin_behavior_graph", None)?;
+            self.behavior_graph_plugin = Some(loaded);
+            self.rebuild_schedule();
+            println!("[engine_host] Behavior graph plugin attached at runtime");
+            self.scene_bridge.push_log("Behavior graph plugin attached");
+            Ok(true)
+        }
+    }
+
     fn toggle_navmesh(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.behavior_graph_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.navmesh_plugin.take() {
             self.schedule = Schedule::default();
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -910,6 +959,14 @@ impl EngineHost {
     }
 
     fn toggle_runtime_ui(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.behavior_graph_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.navmesh_plugin.take() {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (old.vtable.on_unload)(&mut self.world);
@@ -1004,6 +1061,14 @@ impl EngineHost {
     }
 
     fn toggle_physics(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.behavior_graph_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.navmesh_plugin.take() {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (old.vtable.on_unload)(&mut self.world);
@@ -1053,6 +1118,14 @@ impl EngineHost {
 
     fn reload_physics(&mut self) -> Result<Duration, String> {
         let t0 = Instant::now();
+        if let Some(old) = self.behavior_graph_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.navmesh_plugin.take() {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (old.vtable.on_unload)(&mut self.world);
@@ -2216,6 +2289,14 @@ impl EngineHost {
             }
         }
 
+        if let Some(old) = self.behavior_graph_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.navmesh_plugin.take() {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (old.vtable.on_unload)(&mut self.world);
@@ -2385,6 +2466,53 @@ fn run_script_mode(host: &mut EngineHost) {
                 Ok(enabled) => println!("[OK] toggle_navmesh enabled={enabled}"),
                 Err(e) => println!("[ERR] toggle_navmesh: {e}"),
             },
+            "toggle_behavior_graph" => match host.toggle_behavior_graph() {
+                Ok(enabled) => println!("[OK] toggle_behavior_graph enabled={enabled}"),
+                Err(e) => println!("[ERR] toggle_behavior_graph: {e}"),
+            },
+            "bt_spawn_guard" => {
+                host.world.spawn((
+                    NameLabel("AiGuard_01".into()),
+                    Transform3D::default(),
+                    NavAgent3D::default(),
+                    BehaviorTreeAgent {
+                        graph_name: "patrol_and_chase".into(),
+                        ..Default::default()
+                    },
+                ));
+                println!("[OK] bt_spawn_guard spawned AiGuard_01");
+            }
+            "bt_float" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if parts.len() == 2
+                    && let Ok(v) = parts[1].parse::<f32>()
+                {
+                    host.world
+                        .resource_mut::<BehaviorGraphMetrics>()
+                        .global_floats
+                        .insert(parts[0].to_string(), v);
+                    println!("[OK] bt_float {}={v}", parts[0]);
+                } else {
+                    println!("[ERR] bt_float expects: bt_float <key> <f32>");
+                }
+            }
+            "bt_status" => {
+                let m = host.world.resource::<BehaviorGraphMetrics>();
+                let sounds = m.sounds_emitted;
+                let active = m.active_agents;
+                let ticks = m.total_ticks;
+                let mut action = String::from("NONE");
+                let mut target = [0.0f32; 3];
+                let mut q = host.world.query::<(&BehaviorTreeAgent, &NavAgent3D)>();
+                if let Some((bt, nav)) = q.iter(&host.world).next() {
+                    action = bt.last_action.clone();
+                    target = nav.target;
+                }
+                println!(
+                    "[BT_STATUS] active={active} ticks={ticks} action={action} nav_target=({:.1},{:.1},{:.1}) sounds={sounds}",
+                    target[0], target[1], target[2]
+                );
+            }
             "nav_wall_demo" => {
                 host.world.spawn((
                     NameLabel("NavWall".into()),

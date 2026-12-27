@@ -28,9 +28,9 @@
 | **1080p 零拷贝视口帧率** | **200.0 FPS** | DX12 → DX11 零 CPU 回读，30s 连续缩放 254 次重建 0 黑帧 |
 | **渲染插件热重载** | **41.66 ms** | Host `SlotMap` 持久显存池 `creation_count = 1`，后处理与纹理零丢失 |
 | **游戏逻辑热重载** | **1.17 s ~ 1.46 s** | 16 线程 10,000 实体并行更新，27 次连续真实重编重载 0 崩溃 |
-| **静态单体发布包体积** | **9.13 MB** | `--features static-plugins` Thin-LTO（静态内嵌全部 8 个 UE 插件），`dumpbin` 验证 0 外部 DLL 依赖 |
+| **静态单体发布包体积** | **9.22 MB** | `--features static-plugins` Thin-LTO（静态内嵌全部 9 个 UE 插件），`dumpbin` 验证 0 外部 DLL 依赖 |
 | **DX12 验证层错误** | **0** | 全程开启 `D3D12SDKLayers.dll` 校验（含无头 PNG 截图） |
-| **测试与编译质量** | **126 / 126 通过 · 0 warnings** | 全工作区（96）+ 独立编辑器（30）+ 架构契约测试（23）+ 静态 Release 均零警告 |
+| **测试与编译质量** | **130 / 130 通过 · 0 warnings** | 全工作区（100）+ 独立编辑器（30）+ 架构契约测试（23）+ 静态 Release 均零警告 |
 
 ---
 
@@ -69,7 +69,8 @@ flowchart LR
   - `crates/engine_host`（`L0` `bin`）：无头主机、Frame Safe Point、版本化 `.dll`+`.pdb` 镜像加载器、DX12 共享表面环、零依赖 `.glb`/`.ktx2` 加载器、`.ron` 场景/预制体序列化、3D 射线拾取、120 帧 `FrameProfiler`、静态发布桥接
   - `crates/plugin_render`（`L1` `cdylib`/`rlib`）：10-Pass 离屏 HDR PBR + 级联阴影 + 3 级 Bloom + FXAA + ACES + 天空盒 + 调试线框与 3D Gizmo
   - `crates/plugin_physics`（`L1` `cdylib`/`rlib`）：`rapier3d 0.36.1` 真实刚体物理插件
-  - `crates/plugin_spatial_audio`（`L1` `cdylib`/`rlib`）：`cpal 0.18.2` 48 kHz 立体声 WASAPI 空间音频插件
+  - `crates/plugin_spatial_audio`（`L1` `cdylib`/`rlib`）：`cpal 0.18.2` 48 kHz 立体声 WASAPI 空间音频与 5 总线 WAV 混音插件
+  - `crates/plugin_input` / `crates/plugin_runtime_ui` / `crates/plugin_navmesh` / `crates/plugin_behavior_graph`（UE 风格 `L1` `cdylib`/`rlib` + `plugins/*/*.plugin.ron`）：增强输入栈、7 点锚点 Runtime HUD、NavMesh 寻路与 RVO 避障、纯 Rust 零 Lua 行为树 AI 插件
   - `crates/plugin_logic` / `crates/plugin_mock_audio`：热重载游戏逻辑与可开关模拟音频插件
 - **独立编辑器 Workspace（`editor/`，显式 `-C prefer-dynamic=no` 静态链接）**：
   - `editor/patches/{gpui, gpui_renderer_d3d11}`：基于官方 `0.3.0` 的最小 2-crate 补丁（补齐 Windows DX11 `draw_surfaces` 零拷贝与 `#236` 修复）
@@ -129,7 +130,7 @@ pwsh -NoProfile -File .\scripts\verify_phase3c_static.ps1
 - [x] **Phase 9B+ / 9C（已完成）**：引擎原生 MCP Server 升级至 **10 工具**（新增按需无头 DX12 PNG 截图 `viewport_capture` 与 `engine_list_plugins`）+ CLI `capture` / `plugin list|validate|info` + UE 风格模块化插件架构（`plugins/*/*.plugin.ron` 注册表 + Kahn 拓扑依赖）；**102/102 单测 0 告警**、静态单文件 **`8.85 MB`** 零 DLL PASS
 - [x] **Phase 10 Sprint B（已完成）**：纯 `std` `.pak` 资产烘焙器 & 分层 VFS（`09RPAK01` + FNV-1a 校验 + `cli pak pack|inspect|verify`）+ 代际 `AssetHandle<T>` LRU 缓存 + Rapier3D 运动学角色控制器（自动登台阶/坡度/滑墙）与碰撞/触发器事件队列；**108/108 单测 0 告警**、SVH 100% 不变、静态单文件 **`8.94 MB`** 零 DLL PASS
 - [x] **Phase 10 Sprint C（全部 P0 完成）**：新建 UE 风格 `plugin_input`（优先级遮蔽上下文栈 + 死区 + 边沿检测）与 `plugin_runtime_ui`（7 点锚点 Runtime HUD、血条/准星/按钮焦点导航，7 份 UE 插件清单）+ 纯 Rust 动画状态机 / `BlendSpace1D` / 解析式 Two-Bone IK；**121/121 单测 0 告警**、静态单文件 **`9.04 MB`** 零 DLL PASS
-- [x] **Phase 11 Sprint D（启动 · UE `plugin_navmesh` 已完成）**：新建第 8 个 UE 风格插件 `plugin_navmesh`（静态碰撞体自动烘焙 + 防切角 8 向 A* + LOS 拉直平滑 + 双代理 RVO 无重叠避障，8 份 UE 插件清单）；**126/126 单测 0 告警**、静态单文件 **`9.13 MB`** 零 DLL PASS
+- [x] **Phase 11 Sprint D（UE `plugin_navmesh` + `plugin_behavior_graph` 已完成）**：新建第 8/9 个 UE 风格插件 `plugin_navmesh`（静态碰撞体自动烘焙 + 防切角 8 向 A* + LOS 拉直平滑 + RVO 避障）与 `plugin_behavior_graph`（纯 Rust 零 Lua 强类型行为树 + 黑板 + 冷却，联动寻路与音频；9 份 UE 插件清单）；**130/130 单测 0 告警**、静态单文件 **`9.22 MB`** 零 DLL PASS
 - [ ] **Phase 11 Sprint D 剩余 P1 & Sprint E（全景路线图已冻结）**：Clustered Forward+/GTAO/TAA、OGG 流式混响、编辑器插件浏览器/调音台 UI、GPU 粒子、Dedicated Server 联机、跨平台零拷贝（Phase 9A）等（详见 [`docs/architecture/MASTER_ENGINE_ROADMAP.md`](docs/architecture/MASTER_ENGINE_ROADMAP.md) 与 [`PLUGIN_ARCHITECTURE_UE_STYLE.md`](docs/architecture/PLUGIN_ARCHITECTURE_UE_STYLE.md)）
 
 ---
