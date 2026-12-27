@@ -9,6 +9,7 @@ members = [
     "crates/plugin_physics",
     "crates/plugin_input",
     "crates/plugin_runtime_ui",
+    "crates/plugin_navmesh",
     "crates/plugin_mock_audio",
     "crates/plugin_spatial_audio",
     "crates/plugin_render",

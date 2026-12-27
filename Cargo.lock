@@ -541,6 +541,7 @@ dependencies = [
  "plugin_input",
  "plugin_logic",
  "plugin_mock_audio",
+ "plugin_navmesh",
  "plugin_physics",
  "plugin_render",
  "plugin_runtime_ui",
@@ -1429,6 +1430,13 @@ dependencies = [
 
 [[package]]
 name = "plugin_mock_audio"
+version = "0.7.0"
+dependencies = [
+ "engine_sdk",
+]
+
+[[package]]
+name = "plugin_navmesh"
 version = "0.7.0"
 dependencies = [
  "engine_sdk",

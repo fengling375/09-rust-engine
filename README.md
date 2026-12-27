@@ -28,9 +28,9 @@
 | **1080p 零拷贝视口帧率** | **200.0 FPS** | DX12 → DX11 零 CPU 回读，30s 连续缩放 254 次重建 0 黑帧 |
 | **渲染插件热重载** | **41.66 ms** | Host `SlotMap` 持久显存池 `creation_count = 1`，后处理与纹理零丢失 |
 | **游戏逻辑热重载** | **1.17 s ~ 1.46 s** | 16 线程 10,000 实体并行更新，27 次连续真实重编重载 0 崩溃 |
-| **静态单体发布包体积** | **9.04 MB** | `--features static-plugins` Thin-LTO（静态内嵌全部 7 个 UE 插件），`dumpbin` 验证 0 外部 DLL 依赖 |
+| **静态单体发布包体积** | **9.13 MB** | `--features static-plugins` Thin-LTO（静态内嵌全部 8 个 UE 插件），`dumpbin` 验证 0 外部 DLL 依赖 |
 | **DX12 验证层错误** | **0** | 全程开启 `D3D12SDKLayers.dll` 校验（含无头 PNG 截图） |
-| **测试与编译质量** | **121 / 121 通过 · 0 warnings** | 全工作区（91）+ 独立编辑器（30）+ 架构契约测试（23）+ 静态 Release 均零警告 |
+| **测试与编译质量** | **126 / 126 通过 · 0 warnings** | 全工作区（96）+ 独立编辑器（30）+ 架构契约测试（23）+ 静态 Release 均零警告 |
 
 ---
 
@@ -129,7 +129,8 @@ pwsh -NoProfile -File .\scripts\verify_phase3c_static.ps1
 - [x] **Phase 9B+ / 9C（已完成）**：引擎原生 MCP Server 升级至 **10 工具**（新增按需无头 DX12 PNG 截图 `viewport_capture` 与 `engine_list_plugins`）+ CLI `capture` / `plugin list|validate|info` + UE 风格模块化插件架构（`plugins/*/*.plugin.ron` 注册表 + Kahn 拓扑依赖）；**102/102 单测 0 告警**、静态单文件 **`8.85 MB`** 零 DLL PASS
 - [x] **Phase 10 Sprint B（已完成）**：纯 `std` `.pak` 资产烘焙器 & 分层 VFS（`09RPAK01` + FNV-1a 校验 + `cli pak pack|inspect|verify`）+ 代际 `AssetHandle<T>` LRU 缓存 + Rapier3D 运动学角色控制器（自动登台阶/坡度/滑墙）与碰撞/触发器事件队列；**108/108 单测 0 告警**、SVH 100% 不变、静态单文件 **`8.94 MB`** 零 DLL PASS
 - [x] **Phase 10 Sprint C（全部 P0 完成）**：新建 UE 风格 `plugin_input`（优先级遮蔽上下文栈 + 死区 + 边沿检测）与 `plugin_runtime_ui`（7 点锚点 Runtime HUD、血条/准星/按钮焦点导航，7 份 UE 插件清单）+ 纯 Rust 动画状态机 / `BlendSpace1D` / 解析式 Two-Bone IK；**121/121 单测 0 告警**、静态单文件 **`9.04 MB`** 零 DLL PASS
-- [ ] **Phase 10 Sprint D+（P1 渲染与 UE 品类插件，全景路线图已冻结）**：Clustered Forward+/GTAO/TAA、NavMesh 寻路、OGG 流式混响、编辑器插件浏览器/调音台 UI、GPU 粒子、Dedicated Server 联机、跨平台零拷贝（Phase 9A）等（详见 [`docs/architecture/MASTER_ENGINE_ROADMAP.md`](docs/architecture/MASTER_ENGINE_ROADMAP.md) 与 [`PLUGIN_ARCHITECTURE_UE_STYLE.md`](docs/architecture/PLUGIN_ARCHITECTURE_UE_STYLE.md)）
+- [x] **Phase 11 Sprint D（启动 · UE `plugin_navmesh` 已完成）**：新建第 8 个 UE 风格插件 `plugin_navmesh`（静态碰撞体自动烘焙 + 防切角 8 向 A* + LOS 拉直平滑 + 双代理 RVO 无重叠避障，8 份 UE 插件清单）；**126/126 单测 0 告警**、静态单文件 **`9.13 MB`** 零 DLL PASS
+- [ ] **Phase 11 Sprint D 剩余 P1 & Sprint E（全景路线图已冻结）**：Clustered Forward+/GTAO/TAA、OGG 流式混响、编辑器插件浏览器/调音台 UI、GPU 粒子、Dedicated Server 联机、跨平台零拷贝（Phase 9A）等（详见 [`docs/architecture/MASTER_ENGINE_ROADMAP.md`](docs/architecture/MASTER_ENGINE_ROADMAP.md) 与 [`PLUGIN_ARCHITECTURE_UE_STYLE.md`](docs/architecture/PLUGIN_ARCHITECTURE_UE_STYLE.md)）
 
 ---
 

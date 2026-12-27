@@ -300,6 +300,7 @@ pub fn register_core_sdk_types(reg: &mut bevy_reflect::TypeRegistry) {
     reg.register::<RigidBody3D>();
     reg.register::<Collider3D>();
     reg.register::<CharacterController3D>();
+    reg.register::<NavAgent3D>();
     reg.register::<AudioEmitter3D>();
     reg.register::<SkeletalAnimator>();
 }
@@ -422,6 +423,91 @@ pub struct RuntimeHudState {
     pub focus_nav_delta: i32,
     pub focused_button_id: String,
     pub layout_passes: u64,
+}
+
+#[derive(Component, bevy_reflect::Reflect, Debug, Clone, Copy, PartialEq)]
+#[reflect(Component, Default)]
+pub struct NavAgent3D {
+    pub target: [f32; 3],
+    pub speed: f32,
+    pub radius: f32,
+    pub stopping_distance: f32,
+    pub arrived: bool,
+    pub has_path: bool,
+    pub enabled: bool,
+}
+
+impl Default for NavAgent3D {
+    fn default() -> Self {
+        Self {
+            target: [0.0; 3],
+            speed: 3.5,
+            radius: 0.35,
+            stopping_distance: 0.25,
+            arrived: false,
+            has_path: false,
+            enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NavMeshQueryRequest {
+    pub id: u64,
+    pub start: [f32; 3],
+    pub goal: [f32; 3],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NavMeshQueryResult {
+    pub request_id: u64,
+    pub found: bool,
+    pub waypoints: Vec<[f32; 3]>,
+}
+
+#[derive(Resource, Debug)]
+pub struct NavMeshState {
+    pub bounds_min: [f32; 2],
+    pub bounds_max: [f32; 2],
+    pub cell_size: f32,
+    pub agent_radius: f32,
+    pub dirty: bool,
+    pub walkable_cells: u32,
+    pub blocked_cells: u32,
+    pub bake_count: u64,
+    pub active_agents: u32,
+    pub next_query_id: u64,
+    pub pending_queries: Vec<NavMeshQueryRequest>,
+    pub results: Vec<NavMeshQueryResult>,
+}
+
+impl Default for NavMeshState {
+    fn default() -> Self {
+        Self {
+            bounds_min: [-16.0, -16.0],
+            bounds_max: [16.0, 16.0],
+            cell_size: 0.5,
+            agent_radius: 0.35,
+            dirty: true,
+            walkable_cells: 0,
+            blocked_cells: 0,
+            bake_count: 0,
+            active_agents: 0,
+            next_query_id: 0,
+            pending_queries: Vec::new(),
+            results: Vec::new(),
+        }
+    }
+}
+
+impl NavMeshState {
+    pub fn push_query(&mut self, start: [f32; 3], goal: [f32; 3]) -> u64 {
+        self.next_query_id = self.next_query_id.wrapping_add(1);
+        let id = self.next_query_id;
+        self.pending_queries
+            .push(NavMeshQueryRequest { id, start, goal });
+        id
+    }
 }
 
 impl Default for RuntimeHudState {

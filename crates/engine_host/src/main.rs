@@ -112,6 +112,7 @@ struct EngineHost {
     physics_plugin: Option<LoadedPlugin>,
     input_plugin: Option<LoadedPlugin>,
     runtime_ui_plugin: Option<LoadedPlugin>,
+    navmesh_plugin: Option<LoadedPlugin>,
     audio_plugin: Option<LoadedPlugin>,
     spatial_audio_plugin: Option<LoadedPlugin>,
     render_runtime: Option<RenderRuntime>,
@@ -199,6 +200,7 @@ impl EngineHost {
             viewport_size: [initial_size.0, initial_size.1],
             ..Default::default()
         });
+        world.insert_resource(NavMeshState::default());
         world.insert_resource(SpatialAudioTelemetry::default());
         world.insert_resource(SpatialAudioBuffer::default());
         world.insert_resource(PanicTrigger::default());
@@ -288,6 +290,7 @@ impl EngineHost {
             physics_plugin: None,
             input_plugin: None,
             runtime_ui_plugin: None,
+            navmesh_plugin: None,
             audio_plugin: None,
             spatial_audio_plugin: None,
             render_runtime: None,
@@ -373,6 +376,7 @@ impl EngineHost {
                 "plugin_physics" => static_plugins::physics_vtable(),
                 "plugin_input" => static_plugins::input_vtable(),
                 "plugin_runtime_ui" => static_plugins::runtime_ui_vtable(),
+                "plugin_navmesh" => static_plugins::navmesh_vtable(),
                 "plugin_mock_audio" => static_plugins::mock_audio_vtable(),
                 "plugin_spatial_audio" => static_plugins::spatial_audio_vtable(),
                 other => return Err(format!("unknown static plugin: {other}")),
@@ -819,6 +823,11 @@ impl EngineHost {
                 (p.vtable.register_systems)(&mut self.schedule);
             }));
         }
+        if let Some(ref p) = self.navmesh_plugin {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (p.vtable.register_systems)(&mut self.schedule);
+            }));
+        }
         if let Some(ref p) = self.audio_plugin {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (p.vtable.register_systems)(&mut self.schedule);
@@ -837,6 +846,14 @@ impl EngineHost {
     }
 
     fn toggle_input(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.navmesh_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.runtime_ui_plugin.take() {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (old.vtable.on_unload)(&mut self.world);
@@ -868,7 +885,39 @@ impl EngineHost {
         }
     }
 
+    fn toggle_navmesh(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.navmesh_plugin.take() {
+            self.schedule = Schedule::default();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+            self.rebuild_schedule();
+            println!("[engine_host] NavMesh plugin detached");
+            self.scene_bridge.push_log("NavMesh plugin detached");
+            Ok(false)
+        } else {
+            let path = self.default_plugin_path("plugin_navmesh");
+            let loaded = self.load_plugin_from_path(&path, "plugin_navmesh", None)?;
+            self.navmesh_plugin = Some(loaded);
+            self.rebuild_schedule();
+            println!("[engine_host] NavMesh plugin attached at runtime");
+            self.scene_bridge.push_log("NavMesh plugin attached");
+            Ok(true)
+        }
+    }
+
     fn toggle_runtime_ui(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.navmesh_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.runtime_ui_plugin.take() {
             self.schedule = Schedule::default();
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -955,6 +1004,14 @@ impl EngineHost {
     }
 
     fn toggle_physics(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.navmesh_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.runtime_ui_plugin.take() {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (old.vtable.on_unload)(&mut self.world);
@@ -996,6 +1053,14 @@ impl EngineHost {
 
     fn reload_physics(&mut self) -> Result<Duration, String> {
         let t0 = Instant::now();
+        if let Some(old) = self.navmesh_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.runtime_ui_plugin.take() {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (old.vtable.on_unload)(&mut self.world);
@@ -2151,6 +2216,14 @@ impl EngineHost {
             }
         }
 
+        if let Some(old) = self.navmesh_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.runtime_ui_plugin.take() {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (old.vtable.on_unload)(&mut self.world);
@@ -2308,6 +2381,60 @@ fn run_script_mode(host: &mut EngineHost) {
                 Ok(enabled) => println!("[OK] toggle_runtime_ui enabled={enabled}"),
                 Err(e) => println!("[ERR] toggle_runtime_ui: {e}"),
             },
+            "toggle_navmesh" => match host.toggle_navmesh() {
+                Ok(enabled) => println!("[OK] toggle_navmesh enabled={enabled}"),
+                Err(e) => println!("[ERR] toggle_navmesh: {e}"),
+            },
+            "nav_wall_demo" => {
+                host.world.spawn((
+                    NameLabel("NavWall".into()),
+                    Transform3D {
+                        translation: [0.0, 1.0, 0.0],
+                        ..Default::default()
+                    },
+                    Collider3D {
+                        shape: "box".into(),
+                        half_extents: [0.5, 1.0, 2.5],
+                        ..Default::default()
+                    },
+                ));
+                host.world.resource_mut::<NavMeshState>().dirty = true;
+                println!("[OK] nav_wall_demo spawned NavWall");
+            }
+            "nav_query" => {
+                let nums: Vec<f32> = arg
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() == 6 {
+                    let id = host.world.resource_mut::<NavMeshState>().push_query(
+                        [nums[0], nums[1], nums[2]],
+                        [nums[3], nums[4], nums[5]],
+                    );
+                    println!("[OK] nav_query id={id}");
+                } else {
+                    println!("[ERR] nav_query expects: nav_query sx sy sz gx gy gz");
+                }
+            }
+            "nav_status" => {
+                let st = host.world.resource::<NavMeshState>();
+                let last = st.results.last();
+                let (found, wps, max_abs_z) = match last {
+                    Some(r) => (
+                        r.found,
+                        r.waypoints.len(),
+                        r.waypoints
+                            .iter()
+                            .map(|p| p[2].abs())
+                            .fold(0.0f32, f32::max),
+                    ),
+                    None => (false, 0, 0.0),
+                };
+                println!(
+                    "[NAV_STATUS] bakes={} walkable={} blocked={} found={} waypoints={} max_abs_z={:.2}",
+                    st.bake_count, st.walkable_cells, st.blocked_cells, found, wps, max_abs_z
+                );
+            }
             "hud_demo" => {
                 let mut hud = host.world.resource_mut::<RuntimeHudState>();
                 hud.nodes = vec![

@@ -40,8 +40,8 @@ $oldPath = $env:PATH
 $env:PATH = $runPath
 try {
     $plist = (& "$repo\target\debug\engine_host.exe" cli --json plugin list --dir "$repo\plugins" | Out-String).Trim() | ConvertFrom-Json
-    if (-not $plist.ok -or $plist.data.count -ne 7) {
-        throw "Expected 7 UE plugins (incl. plugin_runtime_ui), got $($plist.data.count)"
+    if (-not $plist.ok -or $plist.data.count -lt 7) {
+        throw "Expected >=7 UE plugins (incl. plugin_runtime_ui), got $($plist.data.count)"
     }
     $pval = (& "$repo\target\debug\engine_host.exe" cli --json plugin validate --dir "$repo\plugins" | Out-String).Trim() | ConvertFrom-Json
     if (-not $pval.ok -or -not $pval.data.valid) { throw "7-plugin manifest validation failed" }
