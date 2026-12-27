@@ -18,6 +18,7 @@
 | **Phase 9B / 9B+（已完成 · MCP + DX12 截图）** | [PHASE9_CROSSPLATFORM_MCP_SPEC.md](PHASE9_CROSSPLATFORM_MCP_SPEC.md) | [contracts/phase9_platform_mcp_api.rs](contracts/phase9_platform_mcp_api.rs) | 10 个标准 MCP 工具（含 `viewport_capture` 按需 DX12 PNG 截图与 `engine_list_plugins`）；路径 jail + 有限浮点边界 |
 | **Phase 9C（已完成 · UE 风格插件系统）** | [PLUGIN_ARCHITECTURE_UE_STYLE.md](PLUGIN_ARCHITECTURE_UE_STYLE.md) | [`crates/engine_host/src/plugin_registry.rs`](../../crates/engine_host/src/plugin_registry.rs) | `*.plugin.ron` 清单、`PluginCategory`/`LoadingPhase`、Kahn 拓扑排序与依赖启停保护、双态 `cdylib`+`rlib` 零 DLL |
 | **Phase 10+（全景总路线图 & Sprint B 契约）** | [MASTER_ENGINE_ROADMAP.md](MASTER_ENGINE_ROADMAP.md) | [contracts/phase10_pak_asset_character_api.rs](contracts/phase10_pak_asset_character_api.rs) | `.pak` VFS 与资产烘焙、泛型代际 `AssetHandle<T>`、运动学角色控制器/碰撞事件、增强型输入上下文栈与 10 大领域 30+ 插件规划 |
+| **Phase 11 / `v0.8.0`（`dsh` 自主交接指南 & Sprint D/E 冻结契约）** | [DSH_HANDOFF_GUIDE.md](DSH_HANDOFF_GUIDE.md) | [contracts/phase11_render_audio_ui_api.rs](contracts/phase11_render_audio_ui_api.rs) | 10 大 UE 插件基线、6 条架构红线、第 11+ 插件 7 步清单、5 份即拷即用 `dsh` 任务单；Render/Audio/Editor UI P1 冻结契约（7/7 单测 0 告警，全目录共 30/30 契约单测） |
 
 ---
 

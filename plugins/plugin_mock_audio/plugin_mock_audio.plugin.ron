@@ -3,7 +3,7 @@
     schema_version: 1,
     id: "plugin_mock_audio",
     display_name: "Headless Mock Audio Probe",
-    version: "0.7.0",
+    version: "0.8.0",
     category: Developer,
     loading_phase: PostEngineInit,
     enabled_by_default: false,

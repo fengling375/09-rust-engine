@@ -3,7 +3,7 @@
     schema_version: 1,
     id: "plugin_logic",
     display_name: "Core Gameplay Logic",
-    version: "0.7.0",
+    version: "0.8.0",
     category: Runtime,
     loading_phase: Default,
     enabled_by_default: true,

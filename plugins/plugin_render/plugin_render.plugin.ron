@@ -3,7 +3,7 @@
     schema_version: 1,
     id: "plugin_render",
     display_name: "DX12 HDR PBR Renderer",
-    version: "0.7.0",
+    version: "0.8.0",
     category: Runtime,
     loading_phase: PreDefault,
     enabled_by_default: true,

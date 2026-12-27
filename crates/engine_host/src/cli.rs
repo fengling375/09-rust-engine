@@ -854,7 +854,7 @@ pub fn execute_standalone_command(inv: &CliInvocation) -> CliResult {
                 );
             }
             let manifest = format!(
-                "(\n    name: \"{}\",\n    engine_version: \"0.7.0\",\n    template: \"{template}\",\n    default_scene: \"scenes/main.ron\",\n)\n",
+                "(\n    name: \"{}\",\n    engine_version: \"0.8.0\",\n    template: \"{template}\",\n    default_scene: \"scenes/main.ron\",\n)\n",
                 name.replace('"', "\\\"")
             );
             if let Err(e) = fs::write(&manifest_path, manifest) {
@@ -890,7 +890,7 @@ pub fn execute_standalone_command(inv: &CliInvocation) -> CliResult {
             };
             let name = extract_ron_quoted(&raw, "name").unwrap_or_else(|| "Unknown".to_string());
             let version =
-                extract_ron_quoted(&raw, "engine_version").unwrap_or_else(|| "0.7.0".to_string());
+                extract_ron_quoted(&raw, "engine_version").unwrap_or_else(|| "0.8.0".to_string());
             let template =
                 extract_ron_quoted(&raw, "template").unwrap_or_else(|| "empty_3d".to_string());
             let default_scene = extract_ron_quoted(&raw, "default_scene")
@@ -1022,7 +1022,7 @@ pub fn execute_standalone_command(inv: &CliInvocation) -> CliResult {
             let has_license = project_dir.join("LICENSE").is_file();
             let has_d3d12_layers = Path::new(r"C:\Windows\System32\D3D12SDKLayers.dll").is_file();
             let data = format!(
-                "{{\"os\":\"{}\",\"arch\":\"{}\",\"engine_version\":\"0.7.0\",\"project_dir\":\"{}\",\"has_cargo_toml\":{},\"has_assets_dir\":{},\"has_license\":{},\"has_dx12_validation_layer\":{}}}",
+                "{{\"os\":\"{}\",\"arch\":\"{}\",\"engine_version\":\"0.8.0\",\"project_dir\":\"{}\",\"has_cargo_toml\":{},\"has_assets_dir\":{},\"has_license\":{},\"has_dx12_validation_layer\":{}}}",
                 env::consts::OS,
                 env::consts::ARCH,
                 json_escape(&project_dir.display().to_string()),
@@ -1375,7 +1375,7 @@ mod tests {
         assert!(res.ok);
         let out = format_cli_result(&res, true);
         assert!(out.contains("\"command\":\"doctor\""));
-        assert!(out.contains("\"engine_version\":\"0.7.0\""));
+        assert!(out.contains("\"engine_version\":\"0.8.0\""));
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -114,6 +114,7 @@ struct EngineHost {
     runtime_ui_plugin: Option<LoadedPlugin>,
     navmesh_plugin: Option<LoadedPlugin>,
     behavior_graph_plugin: Option<LoadedPlugin>,
+    netcode_plugin: Option<LoadedPlugin>,
     audio_plugin: Option<LoadedPlugin>,
     spatial_audio_plugin: Option<LoadedPlugin>,
     render_runtime: Option<RenderRuntime>,
@@ -203,6 +204,7 @@ impl EngineHost {
         });
         world.insert_resource(NavMeshState::default());
         world.insert_resource(BehaviorGraphMetrics::default());
+        world.insert_resource(NetcodeMetrics::default());
         world.insert_resource(SpatialAudioTelemetry::default());
         world.insert_resource(SpatialAudioBuffer::default());
         world.insert_resource(PanicTrigger::default());
@@ -294,6 +296,7 @@ impl EngineHost {
             runtime_ui_plugin: None,
             navmesh_plugin: None,
             behavior_graph_plugin: None,
+            netcode_plugin: None,
             audio_plugin: None,
             spatial_audio_plugin: None,
             render_runtime: None,
@@ -381,6 +384,7 @@ impl EngineHost {
                 "plugin_runtime_ui" => static_plugins::runtime_ui_vtable(),
                 "plugin_navmesh" => static_plugins::navmesh_vtable(),
                 "plugin_behavior_graph" => static_plugins::behavior_graph_vtable(),
+                "plugin_netcode" => static_plugins::netcode_vtable(),
                 "plugin_mock_audio" => static_plugins::mock_audio_vtable(),
                 "plugin_spatial_audio" => static_plugins::spatial_audio_vtable(),
                 other => return Err(format!("unknown static plugin: {other}")),
@@ -837,6 +841,11 @@ impl EngineHost {
                 (p.vtable.register_systems)(&mut self.schedule);
             }));
         }
+        if let Some(ref p) = self.netcode_plugin {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (p.vtable.register_systems)(&mut self.schedule);
+            }));
+        }
         if let Some(ref p) = self.audio_plugin {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (p.vtable.register_systems)(&mut self.schedule);
@@ -922,6 +931,30 @@ impl EngineHost {
             self.rebuild_schedule();
             println!("[engine_host] Behavior graph plugin attached at runtime");
             self.scene_bridge.push_log("Behavior graph plugin attached");
+            Ok(true)
+        }
+    }
+
+    fn toggle_netcode(&mut self) -> Result<bool, String> {
+        if let Some(old) = self.netcode_plugin.take() {
+            self.schedule = Schedule::default();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+            self.rebuild_schedule();
+            println!("[engine_host] Netcode plugin detached");
+            self.scene_bridge.push_log("Netcode plugin detached");
+            Ok(false)
+        } else {
+            let path = self.default_plugin_path("plugin_netcode");
+            let loaded = self.load_plugin_from_path(&path, "plugin_netcode", None)?;
+            self.netcode_plugin = Some(loaded);
+            self.rebuild_schedule();
+            println!("[engine_host] Netcode plugin attached at runtime");
+            self.scene_bridge.push_log("Netcode plugin attached");
             Ok(true)
         }
     }
@@ -2297,6 +2330,14 @@ impl EngineHost {
             drop(old);
             let _ = fs::remove_dir_all(old_shadow);
         }
+        if let Some(old) = self.netcode_plugin.take() {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                (old.vtable.on_unload)(&mut self.world);
+            }));
+            let old_shadow = old.shadow_dir.clone();
+            drop(old);
+            let _ = fs::remove_dir_all(old_shadow);
+        }
         if let Some(old) = self.navmesh_plugin.take() {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 (old.vtable.on_unload)(&mut self.world);
@@ -2511,6 +2552,84 @@ fn run_script_mode(host: &mut EngineHost) {
                 println!(
                     "[BT_STATUS] active={active} ticks={ticks} action={action} nav_target=({:.1},{:.1},{:.1}) sounds={sounds}",
                     target[0], target[1], target[2]
+                );
+            }
+            "toggle_netcode" => match host.toggle_netcode() {
+                Ok(enabled) => println!("[OK] toggle_netcode enabled={enabled}"),
+                Err(e) => println!("[ERR] toggle_netcode: {e}"),
+            },
+            "net_spawn_pair" => {
+                host.world.spawn((
+                    NameLabel("NetServerPlayer".into()),
+                    Transform3D {
+                        translation: [1.0, 0.0, 2.0],
+                        ..Default::default()
+                    },
+                    NetReplicated {
+                        net_id: 1,
+                        owner_client: 1,
+                        authority: true,
+                        last_ack_seq: 0,
+                        interp_pos: [1.0, 0.0, 2.0],
+                        interp_yaw: 0.0,
+                    },
+                ));
+                host.world.spawn((
+                    NameLabel("NetClientProxy".into()),
+                    Transform3D {
+                        translation: [50.0, 0.0, 50.0],
+                        ..Default::default()
+                    },
+                    NetReplicated {
+                        net_id: 2,
+                        owner_client: 2,
+                        authority: false,
+                        last_ack_seq: 0,
+                        interp_pos: [50.0, 0.0, 50.0],
+                        interp_yaw: 0.0,
+                    },
+                ));
+                println!("[OK] net_spawn_pair spawned server+proxy");
+            }
+            "net_input" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if parts.len() == 3
+                    && let (Ok(seq), Ok(dx), Ok(dz)) = (
+                        parts[0].parse::<u32>(),
+                        parts[1].parse::<f32>(),
+                        parts[2].parse::<f32>(),
+                    )
+                {
+                    let mut m = host.world.resource_mut::<NetcodeMetrics>();
+                    m.pending_input_seq = seq;
+                    m.pending_input_move = [dx, dz];
+                    println!("[OK] net_input seq={seq} move=({dx},{dz})");
+                } else {
+                    println!("[ERR] net_input expects: net_input <seq> <dx> <dz>");
+                }
+            }
+            "net_status" => {
+                let m = host.world.resource::<NetcodeMetrics>();
+                let tick = m.server_tick;
+                let entities = m.replicated_entities;
+                let sent = m.packets_sent;
+                let recv = m.packets_received;
+                let port = m.udp_bound_port;
+                let mut srv_pos = [0.0f32; 3];
+                let mut proxy_pos = [0.0f32; 3];
+                let mut ack = 0u32;
+                let mut q = host.world.query::<(&Transform3D, &NetReplicated)>();
+                for (tf, net) in q.iter(&host.world) {
+                    if net.authority {
+                        srv_pos = tf.translation;
+                        ack = net.last_ack_seq;
+                    } else {
+                        proxy_pos = net.interp_pos;
+                    }
+                }
+                println!(
+                    "[NET_STATUS] tick={tick} entities={entities} sent={sent} recv={recv} ack={ack} udp_port={port} srv=({:.2},{:.2},{:.2}) proxy=({:.2},{:.2},{:.2})",
+                    srv_pos[0], srv_pos[1], srv_pos[2], proxy_pos[0], proxy_pos[1], proxy_pos[2]
                 );
             }
             "nav_wall_demo" => {

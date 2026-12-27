@@ -29,6 +29,10 @@ pub fn behavior_graph_vtable() -> PluginVTable {
     plugin_behavior_graph::static_vtable()
 }
 
+pub fn netcode_vtable() -> PluginVTable {
+    plugin_netcode::static_vtable()
+}
+
 pub fn mock_audio_vtable() -> PluginVTable {
     plugin_mock_audio::static_vtable()
 }

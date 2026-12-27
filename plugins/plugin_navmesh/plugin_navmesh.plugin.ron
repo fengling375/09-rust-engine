@@ -3,7 +3,7 @@
     schema_version: 1,
     id: "plugin_navmesh",
     display_name: "NavMesh Pathfinding & Crowd Avoidance",
-    version: "0.7.0",
+    version: "0.8.0",
     category: Runtime,
     loading_phase: Default,
     enabled_by_default: false,

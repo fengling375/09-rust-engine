@@ -102,7 +102,7 @@ where
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::ACCENT_STEEL))
-                        .child(format!("v0.7.0 · {}", i18n.text(MsgKey::HubBadge))),
+                        .child(format!("v0.8.0 · {}", i18n.text(MsgKey::HubBadge))),
                 ),
         )
         .child({

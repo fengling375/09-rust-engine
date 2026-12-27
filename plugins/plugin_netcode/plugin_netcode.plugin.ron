@@ -1,0 +1,17 @@
+// UE-Style Plugin Descriptor for 09-rust-engine (Phase 11)
+(
+    schema_version: 1,
+    id: "plugin_netcode",
+    display_name: "Dedicated Server & State Replication Netcode",
+    version: "0.8.0",
+    category: Runtime,
+    loading_phase: PreDefault,
+    enabled_by_default: false,
+    can_contain_content: false,
+    hot_reloadable: true,
+    abi_version: 1,
+    dylib_stem: Some("plugin_netcode"),
+    dependencies: [],
+    author: "09-rust-engine",
+    description: "Pure-Rust dedicated server & client state replication with deterministic packet codec, snapshot interpolation, prediction reconciliation and optional loopback UDP transport. Zero Lua.",
+)

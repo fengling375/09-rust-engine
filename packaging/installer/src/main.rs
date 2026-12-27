@@ -74,7 +74,7 @@ fn create_shortcuts(install_dir: &Path) {
          $sc1.TargetPath = (Join-Path $dir 'editor_gpui.exe'); \
          $sc1.Arguments = '--auto-host'; \
          $sc1.WorkingDirectory = $dir; \
-         $sc1.Description = '09 Rust Engine v0.7.0 Workstation Editor'; \
+         $sc1.Description = '09 Rust Engine v{APP_VERSION} Workstation Editor'; \
          $sc1.Save(); \
          $sm = Join-Path ([Environment]::GetFolderPath('Programs')) '09 Rust Engine'; \
          New-Item -ItemType Directory -Force -Path $sm | Out-Null; \
@@ -135,10 +135,10 @@ fn main() {
     let title = format!("{APP_NAME} v{APP_VERSION} 安装向导");
 
     let welcome = format!(
-        "欢迎安装 {APP_NAME} v{APP_VERSION}（Phase 7 完整版）\n\n\
+        "欢迎安装 {APP_NAME} v{APP_VERSION}（10 大 UE 插件完整里程碑版）\n\n\
          包含组件：\n\
-         • engine_host.exe（ADR-005 静态单体引擎，0 外部 DLL 依赖）\n\
-         • editor_gpui.exe（双进程 DX12→DX11 零拷贝工作站编辑器）\n\
+         • engine_host.exe（ADR-005 静态单体引擎，内嵌 10 大 UE 插件，0 外部 DLL）\n\
+         • editor_gpui.exe（双进程 DX12→DX11 零拷贝多语言工作站编辑器）\n\
          • 示例资产（glTF 静态/骨骼蒙皮网格 + Studio HDR 环境贴图）\n\n\
          安装路径：\n{}\n\n\
          将自动创建桌面与开始菜单快捷方式。\n点击「确定」开始安装，点击「取消」退出。",

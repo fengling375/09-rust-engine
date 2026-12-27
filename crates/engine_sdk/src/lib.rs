@@ -302,6 +302,7 @@ pub fn register_core_sdk_types(reg: &mut bevy_reflect::TypeRegistry) {
     reg.register::<CharacterController3D>();
     reg.register::<NavAgent3D>();
     reg.register::<BehaviorTreeAgent>();
+    reg.register::<NetReplicated>();
     reg.register::<AudioEmitter3D>();
     reg.register::<SkeletalAnimator>();
 }
@@ -541,6 +542,42 @@ pub struct BehaviorGraphMetrics {
     pub sounds_emitted: u64,
     pub global_floats: std::collections::HashMap<String, f32>,
     pub global_bools: std::collections::HashMap<String, bool>,
+}
+
+#[derive(Component, bevy_reflect::Reflect, Debug, Clone)]
+#[reflect(Component, Default)]
+pub struct NetReplicated {
+    pub net_id: u32,
+    pub owner_client: u32,
+    pub authority: bool,
+    pub last_ack_seq: u32,
+    pub interp_pos: [f32; 3],
+    pub interp_yaw: f32,
+}
+
+impl Default for NetReplicated {
+    fn default() -> Self {
+        Self {
+            net_id: 1,
+            owner_client: 0,
+            authority: true,
+            last_ack_seq: 0,
+            interp_pos: [0.0, 0.0, 0.0],
+            interp_yaw: 0.0,
+        }
+    }
+}
+
+#[derive(Resource, Default, Debug)]
+pub struct NetcodeMetrics {
+    pub server_tick: u64,
+    pub replicated_entities: u32,
+    pub packets_sent: u64,
+    pub packets_received: u64,
+    pub corrections_applied: u64,
+    pub pending_input_seq: u32,
+    pub pending_input_move: [f32; 2],
+    pub udp_bound_port: u16,
 }
 
 impl Default for RuntimeHudState {

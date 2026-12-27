@@ -21,7 +21,7 @@ New-Item -ItemType Directory -Force -Path "$root\dist" | Out-Null
 & "$env:CARGO_HOME\bin\cargo.exe" build --release -j 4 --manifest-path packaging\installer\Cargo.toml
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$installer = "$root\dist\09-rust-engine-setup-v0.7.0.exe"
+$installer = "$root\dist\09-rust-engine-setup-v0.8.0.exe"
 Copy-Item -Force "$root\packaging\installer\target\release\engine_installer.exe" $installer
 
 $sizeMb = [math]::Round((Get-Item $installer).Length / 1MB, 2)

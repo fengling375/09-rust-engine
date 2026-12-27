@@ -3,7 +3,7 @@
     schema_version: 1,
     id: "plugin_spatial_audio",
     display_name: "Spatial 3D Audio & 5-Bus Mixer",
-    version: "0.7.0",
+    version: "0.8.0",
     category: Runtime,
     loading_phase: PostDefault,
     enabled_by_default: false,

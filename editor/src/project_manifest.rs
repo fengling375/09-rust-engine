@@ -75,7 +75,7 @@ impl ProjectManifest {
     pub fn new(name: impl Into<String>, template: ProjectTemplate) -> Self {
         Self {
             name: name.into(),
-            engine_version: "0.7.0".to_string(),
+            engine_version: "0.8.0".to_string(),
             template,
             default_scene: "scenes/main.ron".to_string(),
         }
@@ -101,7 +101,7 @@ impl ProjectManifest {
             Some(after[..end].to_string())
         };
         let name = extract("name")?;
-        let engine_version = extract("engine_version").unwrap_or_else(|| "0.7.0".to_string());
+        let engine_version = extract("engine_version").unwrap_or_else(|| "0.8.0".to_string());
         let template = extract("template")
             .map(|t| ProjectTemplate::from_id(&t))
             .unwrap_or(ProjectTemplate::Empty3D);

@@ -658,7 +658,7 @@ pub fn render_bottom_area(
                 .text_color(rgb(theme::TEXT_DIM))
                 .whitespace_nowrap()
                 .child(format!(
-                    "{} v0.7.0 • GPUI 0.3.0 • DX12",
+                    "{} v0.8.0 • GPUI 0.3.0 • DX12",
                     i18n.text(MsgKey::StatusFooterTag)
                 )),
         );
