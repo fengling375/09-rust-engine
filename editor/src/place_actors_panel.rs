@@ -6,11 +6,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px, rgb,
 };
 
+use crate::i18n::{I18nCatalog, MsgKey};
 use crate::theme;
 
 struct ActorTemplate {
     id: &'static str,
-    label: &'static str,
+    label_key: MsgKey,
     spawn_name: &'static str,
     kind: &'static str,
     tag: &'static str,
@@ -21,28 +22,28 @@ struct ActorTemplate {
 const BASIC_ACTORS: &[ActorTemplate] = &[
     ActorTemplate {
         id: "place_cube",
-        label: "立方体",
+        label_key: MsgKey::ActorCube,
         spawn_name: "Cube",
         kind: "mesh",
-        tag: "网格",
+        tag: "MESH",
         tag_color: theme::ACCENT_STEEL,
         spawn_pos: [0.0, 0.5, 0.0],
     },
     ActorTemplate {
         id: "place_sphere",
-        label: "球体",
+        label_key: MsgKey::ActorSphere,
         spawn_name: "Sphere",
         kind: "orb",
-        tag: "球体",
+        tag: "ORB",
         tag_color: theme::ACCENT_STEEL,
         spawn_pos: [0.0, 0.75, 0.0],
     },
     ActorTemplate {
         id: "place_ground",
-        label: "参考地网",
+        label_key: MsgKey::ActorGround,
         spawn_name: "GroundGrid",
         kind: "grid",
-        tag: "地网",
+        tag: "GRID",
         tag_color: theme::TEXT_MUTED,
         spawn_pos: [0.0, 0.0, 0.0],
     },
@@ -51,19 +52,19 @@ const BASIC_ACTORS: &[ActorTemplate] = &[
 const LIGHT_ACTORS: &[ActorTemplate] = &[
     ActorTemplate {
         id: "place_point_light",
-        label: "点光源",
+        label_key: MsgKey::ActorPointLight,
         spawn_name: "PointLight",
         kind: "point_light",
-        tag: "点光",
+        tag: "PLT",
         tag_color: theme::STATUS_WARN,
         spawn_pos: [0.0, 2.5, 0.0],
     },
     ActorTemplate {
         id: "place_dir_light",
-        label: "方向太阳光",
+        label_key: MsgKey::ActorSun,
         spawn_name: "DirectionalSun",
         kind: "light",
-        tag: "日光",
+        tag: "SUN",
         tag_color: theme::STATUS_WARN,
         spawn_pos: [0.0, 4.0, 0.0],
     },
@@ -72,27 +73,28 @@ const LIGHT_ACTORS: &[ActorTemplate] = &[
 const MEDIA_ACTORS: &[ActorTemplate] = &[
     ActorTemplate {
         id: "place_camera",
-        label: "相机对象",
+        label_key: MsgKey::ActorCamera,
         spawn_name: "CameraActor",
         kind: "camera",
-        tag: "相机",
+        tag: "CAM",
         tag_color: theme::STATUS_OK,
         spawn_pos: [3.0, 2.0, 4.0],
     },
     ActorTemplate {
         id: "place_audio",
-        label: "音频发射器",
+        label_key: MsgKey::ActorAudio,
         spawn_name: "AudioEmitter",
         kind: "audio",
-        tag: "音频",
+        tag: "SND",
         tag_color: 0xA882D6,
         spawn_pos: [0.0, 1.0, 0.0],
     },
 ];
 
 fn render_category(
-    title: &'static str,
+    title: String,
     items: &'static [ActorTemplate],
+    i18n: &I18nCatalog,
     tx: &Sender<EditorRequest>,
 ) -> AnyElement {
     let mut section = div()
@@ -159,7 +161,7 @@ fn render_category(
                             div()
                                 .text_size(px(11.0))
                                 .text_color(rgb(theme::TEXT_PRIMARY))
-                                .child(item.label),
+                                .child(i18n.text(item.label_key)),
                         ),
                 )
                 .child(
@@ -174,7 +176,10 @@ fn render_category(
     section.into_any_element()
 }
 
-pub fn render_place_actors_panel(tx: &Sender<EditorRequest>) -> AnyElement {
+pub fn render_place_actors_panel(
+    i18n: &I18nCatalog,
+    tx: &Sender<EditorRequest>,
+) -> AnyElement {
     div()
         .w(px(204.0))
         .h_full()
@@ -198,13 +203,13 @@ pub fn render_place_actors_panel(tx: &Sender<EditorRequest>) -> AnyElement {
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("放置对象"),
+                        .child(i18n.text(MsgKey::PlaceActorsTitle)),
                 )
                 .child(
                     div()
                         .text_size(px(9.0))
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child("点击生成"),
+                        .child(i18n.text(MsgKey::ClickToSpawn)),
                 ),
         )
         .child(
@@ -216,9 +221,24 @@ pub fn render_place_actors_panel(tx: &Sender<EditorRequest>) -> AnyElement {
                 .py(px(6.0))
                 .flex()
                 .flex_col()
-                .child(render_category("基础几何体", BASIC_ACTORS, tx))
-                .child(render_category("光源", LIGHT_ACTORS, tx))
-                .child(render_category("相机与音频", MEDIA_ACTORS, tx)),
+                .child(render_category(
+                    i18n.text(MsgKey::CatShapes),
+                    BASIC_ACTORS,
+                    i18n,
+                    tx,
+                ))
+                .child(render_category(
+                    i18n.text(MsgKey::CatLights),
+                    LIGHT_ACTORS,
+                    i18n,
+                    tx,
+                ))
+                .child(render_category(
+                    i18n.text(MsgKey::CatCameraAudio),
+                    MEDIA_ACTORS,
+                    i18n,
+                    tx,
+                )),
         )
         .into_any_element()
 }

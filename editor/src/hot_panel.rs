@@ -6,20 +6,29 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px, rgb,
 };
 
+use crate::i18n::{I18nCatalog, MsgKey};
 use crate::ipc_client::IpcSnapshot;
 use crate::theme;
 
 /// Hot-reloadable reflected component inspector panel (compatible with GPUI `hot-reload` / `subsecond`).
 /// Uses `AnyElement` type erasure at panel boundary to avoid monomorphization bloat.
-pub fn render_inspector_panel(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -> AnyElement {
+pub fn render_inspector_panel(
+    snap: &IpcSnapshot,
+    i18n: &I18nCatalog,
+    tx: &Sender<EditorRequest>,
+) -> AnyElement {
     #[cfg(feature = "hot-reload")]
-    return gpui::subsecond::call(|| render_inspector_panel_inner(snap, tx));
+    return gpui::subsecond::call(|| render_inspector_panel_inner(snap, i18n, tx));
 
     #[cfg(not(feature = "hot-reload"))]
-    render_inspector_panel_inner(snap, tx)
+    render_inspector_panel_inner(snap, i18n, tx)
 }
 
-fn render_inspector_panel_inner(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -> AnyElement {
+fn render_inspector_panel_inner(
+    snap: &IpcSnapshot,
+    i18n: &I18nCatalog,
+    tx: &Sender<EditorRequest>,
+) -> AnyElement {
     let selected_bits = snap.scene.selected_entity_bits;
     let selected_name = snap
         .scene
@@ -27,7 +36,7 @@ fn render_inspector_panel_inner(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) 
         .iter()
         .find(|e| e.entity_bits == selected_bits)
         .map(|e| e.name.clone())
-        .unwrap_or_else(|| "无".to_string());
+        .unwrap_or_else(|| i18n.text(MsgKey::DetailsNone));
 
     let tx_reset = tx.clone();
 
@@ -45,7 +54,7 @@ fn render_inspector_panel_inner(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) 
                 .p(px(10.0))
                 .text_size(px(11.0))
                 .text_color(rgb(theme::TEXT_DIM))
-                .child("当前选中实体暂无反射组件"),
+                .child(i18n.text(MsgKey::DetailsNoComponents)),
         );
     } else {
         for (c_idx, comp) in snap.scene.selected_components.iter().enumerate() {
@@ -53,10 +62,10 @@ fn render_inspector_panel_inner(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) 
         }
     }
     if selected_bits != 0 {
-        scroll = scroll.child(render_add_component_strip(selected_bits, tx));
+        scroll = scroll.child(render_add_component_strip(selected_bits, i18n, tx));
     }
-    scroll = scroll.child(render_post_process_section(snap, tx));
-    scroll = scroll.child(render_animation_section(snap, tx));
+    scroll = scroll.child(render_post_process_section(snap, i18n, tx));
+    scroll = scroll.child(render_animation_section(snap, i18n, tx));
 
     div()
         .w_full()
@@ -89,7 +98,7 @@ fn render_inspector_panel_inner(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) 
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme::TEXT_MUTED))
                                 .whitespace_nowrap()
-                                .child("细节"),
+                                .child(i18n.text(MsgKey::DetailsTitle)),
                         )
                         .child(
                             div()
@@ -120,7 +129,7 @@ fn render_inspector_panel_inner(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) 
                         .on_click(move |_, _, _| {
                             let _ = tx_reset.send(EditorRequest::ResetHeroTransform);
                         })
-                        .child("重置"),
+                        .child(i18n.text(MsgKey::DetailsReset)),
                 ),
         )
         .child(scroll)
@@ -578,7 +587,11 @@ fn is_removable_component(short_name: &str) -> bool {
     )
 }
 
-fn render_add_component_strip(entity_bits: u64, tx: &Sender<EditorRequest>) -> AnyElement {
+fn render_add_component_strip(
+    entity_bits: u64,
+    i18n: &I18nCatalog,
+    tx: &Sender<EditorRequest>,
+) -> AnyElement {
     const ADDABLE: [(&str, &str); 7] = [
         ("+材质", "MaterialPbr"),
         ("+点光", "PointLight3D"),
@@ -630,13 +643,17 @@ fn render_add_component_strip(entity_bits: u64, tx: &Sender<EditorRequest>) -> A
                 .text_size(px(9.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(theme::TEXT_DIM))
-                .child("添加组件"),
+                .child(i18n.text(MsgKey::AddComponentTitle)),
         )
         .child(row)
         .into_any_element()
 }
 
-fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -> AnyElement {
+fn render_post_process_section(
+    snap: &IpcSnapshot,
+    i18n: &I18nCatalog,
+    tx: &Sender<EditorRequest>,
+) -> AnyElement {
     let t = &snap.telemetry;
     let exposure = if t.exposure > 0.01 { t.exposure } else { 1.0 };
     let bloom = t.bloom_intensity;
@@ -647,7 +664,7 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
     let hdr_env_on = t.hdr_env_loaded;
 
     let make_row = |id_prefix: &'static str,
-                    label: &'static str,
+                    label: String,
                     val: f32,
                     dec_req: EditorRequest,
                     inc_req: EditorRequest,
@@ -754,7 +771,7 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_PRIMARY))
-                        .child("后处理"),
+                        .child(i18n.text(MsgKey::PostProcessTitle)),
                 )
                 .child(
                     div()
@@ -789,7 +806,7 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                                         fog_density: 0.012,
                                     });
                                 })
-                                .child("重置"),
+                                .child(i18n.text(MsgKey::DetailsReset)),
                         ),
                 ),
         )
@@ -802,7 +819,7 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                 .gap(px(4.0))
                 .child(make_row(
                     "exp",
-                    "曝光 (Exposure)",
+                    i18n.text(MsgKey::PpExposure),
                     exposure,
                     EditorRequest::SetPostProcess {
                         exposure: (exposure - 0.1).clamp(0.1, 4.0),
@@ -820,7 +837,7 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                 ))
                 .child(make_row(
                     "blm",
-                    "泛光 (Bloom)",
+                    i18n.text(MsgKey::PpBloom),
                     bloom,
                     EditorRequest::SetPostProcess {
                         exposure,
@@ -838,7 +855,7 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                 ))
                 .child(make_row(
                     "vig",
-                    "暗角 (Vignette)",
+                    i18n.text(MsgKey::PpVignette),
                     vignette,
                     EditorRequest::SetPostProcess {
                         exposure,
@@ -856,7 +873,7 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                 ))
                 .child(make_row(
                     "fog",
-                    "雾效密度",
+                    i18n.text(MsgKey::PpFog),
                     fog,
                     EditorRequest::SetPostProcess {
                         exposure,
@@ -874,7 +891,7 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                 ))
                 .child(make_row(
                     "ibl",
-                    "IBL 强度",
+                    i18n.text(MsgKey::PpIbl),
                     ibl,
                     EditorRequest::SetIblIntensity {
                         intensity: (ibl - 0.15).clamp(0.0, 4.0),
@@ -896,7 +913,7 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                             div()
                                 .text_size(px(11.0))
                                 .text_color(rgb(theme::TEXT_MUTED))
-                                .child("FXAA 抗锯齿"),
+                                .child(i18n.text(MsgKey::PpFxaa)),
                         )
                         .child(
                             div()
@@ -928,14 +945,22 @@ fn render_post_process_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -
                                 .on_click(move |_, _, _| {
                                     let _ = tx_fxaa.send(EditorRequest::SetFxaa { enabled: next_fxaa });
                                 })
-                                .child(if fxaa_on { "开" } else { "关" }),
+                                .child(if fxaa_on {
+                                    i18n.text(MsgKey::StateOn)
+                                } else {
+                                    i18n.text(MsgKey::StateOff)
+                                }),
                         )
                 }),
         )
         .into_any_element()
 }
 
-fn render_animation_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -> AnyElement {
+fn render_animation_section(
+    snap: &IpcSnapshot,
+    i18n: &I18nCatalog,
+    tx: &Sender<EditorRequest>,
+) -> AnyElement {
     let t = &snap.telemetry;
     let joints = t.anim_joints;
     let active_clip = if t.active_anim_clip.is_empty() {
@@ -1005,7 +1030,7 @@ fn render_animation_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -> A
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("骨骼动画"),
+                        .child(i18n.text(MsgKey::AnimTitle)),
                 )
                 .child(
                     div()
@@ -1016,7 +1041,7 @@ fn render_animation_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -> A
                         } else {
                             theme::TEXT_DIM
                         }))
-                        .child(format!("{joints} 骨骼")),
+                        .child(format!("{joints} {}", i18n.text(MsgKey::AnimJoints))),
                 ),
         )
         .child(
@@ -1036,7 +1061,7 @@ fn render_animation_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -> A
                             div()
                                 .text_size(px(11.0))
                                 .text_color(rgb(theme::TEXT_MUTED))
-                                .child(format!("片段: {active_clip}")),
+                                .child(format!("{}: {active_clip}", i18n.text(MsgKey::AnimClip))),
                         )
                         .child(
                             div()
@@ -1070,7 +1095,11 @@ fn render_animation_section(snap: &IpcSnapshot, tx: &Sender<EditorRequest>) -> A
                                         playing: next_playing,
                                     });
                                 })
-                                .child(if playing { "播放中" } else { "已暂停" }),
+                                .child(if playing {
+                                    i18n.text(MsgKey::AnimPlaying)
+                                } else {
+                                    i18n.text(MsgKey::AnimPaused)
+                                }),
                         ),
                 )
                 .child(clips_row),

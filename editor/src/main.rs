@@ -4,6 +4,7 @@ mod assets_panel;
 mod bottom_panel;
 mod gizmo;
 mod hot_panel;
+mod i18n;
 mod ipc_client;
 mod outliner_panel;
 mod place_actors_panel;
@@ -31,6 +32,7 @@ use gpui::{
     ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, WindowBounds,
     WindowOptions, canvas, div, px, rgb, rgba, size, surface,
 };
+use i18n::{I18nCatalog, LocaleId, MsgKey};
 use ipc_client::IpcClient;
 use outliner_panel::OutlinerFilter;
 use project_hub::{HubAction, ProjectHubState};
@@ -55,12 +57,12 @@ enum GizmoTool {
 }
 
 impl GizmoTool {
-    fn label(self) -> &'static str {
+    fn label(self, i18n: &I18nCatalog) -> String {
         match self {
-            Self::Select => "选择",
-            Self::Move => "移动",
-            Self::Rotate => "旋转",
-            Self::Scale => "缩放",
+            Self::Select => i18n.text(MsgKey::ToolSelect),
+            Self::Move => i18n.text(MsgKey::ToolMove),
+            Self::Rotate => i18n.text(MsgKey::ToolRotate),
+            Self::Scale => i18n.text(MsgKey::ToolScale),
         }
     }
 }
@@ -73,6 +75,7 @@ struct EditorCli {
     open_project: Option<String>,
     template: Option<String>,
     mode: Option<String>,
+    lang: Option<String>,
     spawn_cube: bool,
     width: f32,
     height: f32,
@@ -93,6 +96,7 @@ impl EditorCli {
         let open_project = arg_val("--open-project");
         let template = arg_val("--template");
         let mode = arg_val("--mode");
+        let lang = arg_val("--lang");
         let spawn_cube = args.iter().any(|a| a == "--spawn-cube");
         let width = arg_val("--width")
             .and_then(|v| v.parse::<f32>().ok())
@@ -109,6 +113,7 @@ impl EditorCli {
             open_project,
             template,
             mode,
+            lang,
             spawn_cube,
             width,
             height,
@@ -167,6 +172,7 @@ struct EditorViewportApp {
     ipc: IpcClient,
     focus_handle: FocusHandle,
     mode: AppMode,
+    i18n: I18nCatalog,
     hub: ProjectHubState,
     pending_hub_actions: Rc<RefCell<Vec<HubAction>>>,
     active_project: Option<ActiveProject>,
@@ -253,10 +259,19 @@ impl EditorViewportApp {
             });
         }
 
+        let mut i18n = I18nCatalog::new(
+            cli.lang
+                .as_deref()
+                .map(LocaleId::from_code)
+                .unwrap_or_else(i18n::load_saved_locale),
+        );
+        let _ = i18n.load_external_locales_dir(std::path::Path::new("locales"));
+
         Self {
             ipc,
             focus_handle: cx.focus_handle(),
             mode: initial_mode,
+            i18n,
             hub,
             pending_hub_actions: Rc::new(RefCell::new(Vec::new())),
             active_project,
@@ -372,6 +387,10 @@ impl EditorViewportApp {
                     self.active_project = None;
                     self.mode = AppMode::LevelEditor;
                     self.last_sent_size = (0, 0);
+                }
+                HubAction::ToggleLocale => {
+                    let next = self.i18n.toggle_zh_en().clone();
+                    let _ = i18n::save_locale_pref(&next);
                 }
             }
         }
@@ -679,7 +698,7 @@ impl EditorViewportApp {
                         self.undo_stack.push(UndoEntry {
                             label: format!(
                                 "{} {}",
-                                self.active_tool.label(),
+                                self.active_tool.label(&self.i18n),
                                 self.gizmo_drag.active_axis.label()
                             ),
                             entity_bits: self.drag_entity_bits,
@@ -880,7 +899,7 @@ impl Render for EditorViewportApp {
 
         if self.mode == AppMode::ProjectHub {
             let queue = Rc::clone(&self.pending_hub_actions);
-            let hub_view = project_hub::render_project_hub(&self.hub, move |act| {
+            let hub_view = project_hub::render_project_hub(&self.hub, &self.i18n, move |act| {
                 queue.borrow_mut().push(act);
             });
             return div()
@@ -1027,7 +1046,7 @@ impl Render for EditorViewportApp {
         .top_0()
         .left_0();
 
-        let action_btn = |id: &'static str, label: &'static str, primary: bool| {
+        let action_btn = |id: &'static str, label: String, primary: bool| {
             div()
                 .id(id)
                 .h(px(22.0))
@@ -1077,10 +1096,10 @@ impl Render for EditorViewportApp {
             .active_project
             .as_ref()
             .map(|p| format!("{} — {}", p.name, p.display_scene_rel()))
-            .unwrap_or_else(|| "未保存会话 — 空 3D".to_string());
+            .unwrap_or_else(|| self.i18n.text(MsgKey::UnsavedSession));
 
         // Top Menu Bar (aligned with 02_level_editor)
-        let menu_item = |label: &'static str| {
+        let menu_item = |label: String| {
             div()
                 .px(px(7.0))
                 .h(px(20.0))
@@ -1129,12 +1148,12 @@ impl Render for EditorViewportApp {
                             .mr(px(4.0))
                             .child("09"),
                     )
-                    .child(menu_item("文件"))
-                    .child(menu_item("编辑"))
-                    .child(menu_item("创建"))
-                    .child(menu_item("窗口"))
-                    .child(menu_item("构建"))
-                    .child(menu_item("帮助")),
+                    .child(menu_item(self.i18n.text(MsgKey::MenuFile)))
+                    .child(menu_item(self.i18n.text(MsgKey::MenuEdit)))
+                    .child(menu_item(self.i18n.text(MsgKey::MenuCreate)))
+                    .child(menu_item(self.i18n.text(MsgKey::MenuWindow)))
+                    .child(menu_item(self.i18n.text(MsgKey::MenuBuild)))
+                    .child(menu_item(self.i18n.text(MsgKey::MenuHelp))),
             )
             .child(
                 div()
@@ -1145,27 +1164,56 @@ impl Render for EditorViewportApp {
             )
             .child(
                 div()
-                    .id("menu_back_to_hub")
-                    .px(px(8.0))
-                    .h(px(18.0))
-                    .rounded(px(3.0))
-                    .bg(rgb(theme::BG_INPUT))
-                    .border_1()
-                    .border_color(rgb(theme::BORDER_HAIRLINE))
-                    .hover(|s| {
-                        s.bg(rgb(theme::BG_HOVER))
-                            .border_color(rgb(theme::ACCENT_STEEL))
-                    })
                     .flex()
                     .items_center()
-                    .text_size(px(10.0))
-                    .text_color(rgb(theme::TEXT_PRIMARY))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, _| {
-                        this.hub.recent = project_manifest::RecentProjectsStore::load();
-                        this.mode = AppMode::ProjectHub;
-                    }))
-                    .child("← 项目中心"),
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .id("menu_toggle_locale")
+                            .px(px(7.0))
+                            .h(px(18.0))
+                            .rounded(px(3.0))
+                            .bg(rgb(theme::ACCENT_TINT_BG))
+                            .border_1()
+                            .border_color(rgb(theme::ACCENT_STEEL))
+                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                            .flex()
+                            .items_center()
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::ACCENT_STEEL))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, _| {
+                                let next = this.i18n.toggle_zh_en().clone();
+                                let _ = i18n::save_locale_pref(&next);
+                            }))
+                            .child(format!("🌐 {}", self.i18n.active_locale().display_label())),
+                    )
+                    .child(
+                        div()
+                            .id("menu_back_to_hub")
+                            .px(px(8.0))
+                            .h(px(18.0))
+                            .rounded(px(3.0))
+                            .bg(rgb(theme::BG_INPUT))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_HAIRLINE))
+                            .hover(|s| {
+                                s.bg(rgb(theme::BG_HOVER))
+                                    .border_color(rgb(theme::ACCENT_STEEL))
+                            })
+                            .flex()
+                            .items_center()
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, _| {
+                                this.hub.recent = project_manifest::RecentProjectsStore::load();
+                                this.mode = AppMode::ProjectHub;
+                            }))
+                            .child(format!("← {}", self.i18n.text(MsgKey::BackToHub))),
+                    ),
             );
 
         // Main Toolbar (aligned with 02_level_editor)
@@ -1185,20 +1233,20 @@ impl Render for EditorViewportApp {
             .whitespace_nowrap()
             .font_family(theme::UI_FONT)
             .child(
-                action_btn("btn_save_scene", "保存", false).on_click(cx.listener(|this, _, _, _| {
+                action_btn("btn_save_scene", self.i18n.text(MsgKey::BtnSave), false).on_click(cx.listener(|this, _, _, _| {
                     let path = this.current_scene_save_path();
                     this.ipc.send(EditorRequest::SaveScene { path });
                 })),
             )
             .child(
-                action_btn("btn_undo", "撤销", self.undo_stack.can_undo()).on_click(cx.listener(
+                action_btn("btn_undo", self.i18n.text(MsgKey::BtnUndo), self.undo_stack.can_undo()).on_click(cx.listener(
                     |this, _, _, _| {
                         this.perform_undo();
                     },
                 )),
             )
             .child(
-                action_btn("btn_redo", "重做", self.undo_stack.can_redo()).on_click(cx.listener(
+                action_btn("btn_redo", self.i18n.text(MsgKey::BtnRedo), self.undo_stack.can_redo()).on_click(cx.listener(
                     |this, _, _, _| {
                         this.perform_redo();
                     },
@@ -1206,14 +1254,14 @@ impl Render for EditorViewportApp {
             )
             .child(divider())
             .child(
-                action_btn("btn_toggle_place", "放置对象", self.show_place_actors).on_click(
+                action_btn("btn_toggle_place", self.i18n.text(MsgKey::BtnPlaceActors), self.show_place_actors).on_click(
                     cx.listener(|this, _, _, _| {
                         this.show_place_actors = !this.show_place_actors;
                     }),
                 ),
             )
             .child(
-                action_btn("btn_spawn_cube", "+ 立方体", false).on_click(cx.listener(|this, _, _, _| {
+                action_btn("btn_spawn_cube", format!("+ {}", self.i18n.text(MsgKey::ActorCube)), false).on_click(cx.listener(|this, _, _, _| {
                     this.spawn_counter += 1;
                     let n = this.spawn_counter;
                     this.ipc.send(EditorRequest::SpawnEntity {
@@ -1228,7 +1276,11 @@ impl Render for EditorViewportApp {
             .child(
                 action_btn(
                     "btn_play_mode",
-                    if is_playing { "■ 停止" } else { "▶ 播放" },
+                    if is_playing {
+                        format!("■ {}", self.i18n.text(MsgKey::BtnStop))
+                    } else {
+                        format!("▶ {}", self.i18n.text(MsgKey::BtnPlay))
+                    },
                     is_playing,
                 )
                 .on_click(cx.listener(|this, _, _, _| {
@@ -1239,21 +1291,29 @@ impl Render for EditorViewportApp {
                 })),
             )
             .child(
-                action_btn("btn_play_pause", if paused { "继续" } else { "暂停" }, paused)
-                    .on_click(cx.listener(|this, _, _, _| {
-                        let next = !this.ipc.snapshot().telemetry.paused;
-                        this.ipc.send(EditorRequest::SetPaused { paused: next });
-                    })),
+                action_btn(
+                    "btn_play_pause",
+                    if paused {
+                        self.i18n.text(MsgKey::BtnResume)
+                    } else {
+                        self.i18n.text(MsgKey::BtnPause)
+                    },
+                    paused,
+                )
+                .on_click(cx.listener(|this, _, _, _| {
+                    let next = !this.ipc.snapshot().telemetry.paused;
+                    this.ipc.send(EditorRequest::SetPaused { paused: next });
+                })),
             )
             .child(
-                action_btn("btn_step", "单步", false).on_click(cx.listener(|this, _, _, _| {
+                action_btn("btn_step", self.i18n.text(MsgKey::BtnStep), false).on_click(cx.listener(|this, _, _, _| {
                     this.ipc.send(EditorRequest::StepSingleFrame);
                 })),
             )
             .child(div().flex_1())
             // Right Engine / Hot-Reload Controls
             .child(
-                action_btn("btn_reload_logic", "重载逻辑", false).on_click(cx.listener(
+                action_btn("btn_reload_logic", self.i18n.text(MsgKey::BtnReloadLogic), false).on_click(cx.listener(
                     |this, _, _, _| {
                         this.ipc.send(EditorRequest::ReloadPlugin {
                             plugin: "plugin_logic".into(),
@@ -1262,7 +1322,7 @@ impl Render for EditorViewportApp {
                 )),
             )
             .child(
-                action_btn("btn_reload_render", "重载渲染", false).on_click(cx.listener(
+                action_btn("btn_reload_render", self.i18n.text(MsgKey::BtnReloadRender), false).on_click(cx.listener(
                     |this, _, _, _| {
                         this.ipc.send(EditorRequest::ReloadPlugin {
                             plugin: "plugin_render".into(),
@@ -1298,9 +1358,9 @@ impl Render for EditorViewportApp {
                             .text_size(px(10.0))
                             .text_color(rgb(theme::TEXT_MUTED))
                             .child(if snap.connected {
-                                "热重载就绪"
+                                self.i18n.text(MsgKey::HotReloadReady)
                             } else {
-                                "正在连接…"
+                                self.i18n.text(MsgKey::Connecting)
                             }),
                     ),
             );
@@ -1338,12 +1398,12 @@ impl Render for EditorViewportApp {
                     .justify_center()
                     .text_size(px(12.0))
                     .text_color(rgb(theme::TEXT_DIM))
-                    .child("正在等待 engine_host --render 的 DXGI 共享表面…"),
+                    .child(self.i18n.text(MsgKey::VpWaitingSurface)),
             );
         }
 
         // Viewport Top-Left Floating Bar: Camera Presets + Lit + Grid
-        let preset_btn = |id: &'static str, label: &'static str, preset_key: &'static str| {
+        let preset_btn = |id: &'static str, label: String, preset_key: &'static str| {
             let active = self.camera_preset == preset_key;
             div()
                 .id(id)
@@ -1384,10 +1444,10 @@ impl Render for EditorViewportApp {
                 .bg(rgba(0x141518cc))
                 .border_1()
                 .border_color(rgb(theme::BORDER_HAIRLINE))
-                .child(preset_btn("vp_cam_persp", "透视", "perspective"))
-                .child(preset_btn("vp_cam_top", "顶视图", "top"))
-                .child(preset_btn("vp_cam_front", "前视图", "front"))
-                .child(preset_btn("vp_cam_right", "右视图", "right"))
+                .child(preset_btn("vp_cam_persp", self.i18n.text(MsgKey::VpPersp), "perspective"))
+                .child(preset_btn("vp_cam_top", self.i18n.text(MsgKey::VpTop), "top"))
+                .child(preset_btn("vp_cam_front", self.i18n.text(MsgKey::VpFront), "front"))
+                .child(preset_btn("vp_cam_right", self.i18n.text(MsgKey::VpRight), "right"))
                 .child(
                     div()
                         .h(px(20.0))
@@ -1399,7 +1459,7 @@ impl Render for EditorViewportApp {
                         .font_family(theme::MONO_FONT)
                         .text_size(px(10.0))
                         .text_color(rgb(theme::STATUS_OK))
-                        .child("光照"),
+                        .child(self.i18n.text(MsgKey::VpLit)),
                 )
                 .child(
                     div()
@@ -1424,7 +1484,7 @@ impl Render for EditorViewportApp {
                                 enabled: this.debug_overlay,
                             });
                         }))
-                        .child("网格"),
+                        .child(self.i18n.text(MsgKey::VpGrid)),
                 ),
         );
 
@@ -1483,7 +1543,7 @@ impl Render for EditorViewportApp {
                         .font_family(theme::MONO_FONT)
                         .text_size(px(10.0))
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("世界"),
+                        .child(self.i18n.text(MsgKey::VpWorld)),
                 )
                 .child(
                     div()
@@ -1502,7 +1562,7 @@ impl Render for EditorViewportApp {
                         .on_click(cx.listener(|this, _, _, _| {
                             this.ipc.send(EditorRequest::FocusSelected);
                         }))
-                        .child("聚焦 (F)"),
+                        .child(format!("{} (F)", self.i18n.text(MsgKey::VpFocus))),
                 ),
         );
 
@@ -1624,16 +1684,17 @@ impl Render for EditorViewportApp {
         };
         let status_label = if self.gizmo_drag.dragging {
             format!(
-                "{:.0} FPS ({frame_ms:.1} ms) • {vp_dims} • {} [轴 {}]",
+                "{:.0} FPS ({frame_ms:.1} ms) • {vp_dims} • {} [{} {}]",
                 self.smoothed_fps,
-                self.active_tool.label(),
+                self.active_tool.label(&self.i18n),
+                self.i18n.text(MsgKey::AxisLabel),
                 self.gizmo_drag.active_axis.label()
             )
         } else {
             format!(
                 "{:.0} FPS ({frame_ms:.1} ms) • {vp_dims} • {}",
                 self.smoothed_fps,
-                self.active_tool.label()
+                self.active_tool.label(&self.i18n)
             )
         };
         viewport = viewport.child(
@@ -1657,8 +1718,9 @@ impl Render for EditorViewportApp {
         );
 
         let tx = self.ipc.sender();
-        let outliner = outliner_panel::render_outliner_panel(&snap, &self.outliner_filter, &tx);
-        let inspector = hot_panel::render_inspector_panel(&snap, &tx);
+        let outliner =
+            outliner_panel::render_outliner_panel(&snap, &self.outliner_filter, &self.i18n, &tx);
+        let inspector = hot_panel::render_inspector_panel(&snap, &self.i18n, &tx);
         let bottom = bottom_panel::render_bottom_area(
             &snap,
             self.ipc.ms_since_last_update(),
@@ -1667,6 +1729,7 @@ impl Render for EditorViewportApp {
             self.frames_drawn,
             self.resize_events,
             self.local_clicks,
+            &self.i18n,
             &tx,
         );
 
@@ -1683,8 +1746,8 @@ impl Render for EditorViewportApp {
 
         let mut workspace_row = div().flex_1().w_full().min_h_0().flex().flex_row();
         if self.show_place_actors {
-            workspace_row =
-                workspace_row.child(place_actors_panel::render_place_actors_panel(&tx));
+            workspace_row = workspace_row
+                .child(place_actors_panel::render_place_actors_panel(&self.i18n, &tx));
         }
         workspace_row = workspace_row.child(viewport).child(right_dock);
 

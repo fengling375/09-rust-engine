@@ -3,6 +3,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px, rgb,
 };
 
+use crate::i18n::{I18nCatalog, MsgKey};
 use crate::project_manifest::{ProjectManifest, ProjectTemplate, RecentProjectsStore};
 use crate::theme;
 
@@ -16,6 +17,7 @@ pub enum HubAction {
     CreateProject,
     QuickLaunchEmpty,
     SetPresetName(String),
+    ToggleLocale,
 }
 
 pub struct ProjectHubState {
@@ -43,7 +45,11 @@ impl ProjectHubState {
     }
 }
 
-pub fn render_project_hub<F>(state: &ProjectHubState, on_action: F) -> AnyElement
+pub fn render_project_hub<F>(
+    state: &ProjectHubState,
+    i18n: &I18nCatalog,
+    on_action: F,
+) -> AnyElement
 where
     F: Fn(HubAction) + Clone + 'static,
 {
@@ -96,16 +102,37 @@ where
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::ACCENT_STEEL))
-                        .child("v0.7.0 · 项目中心"),
+                        .child(format!("v0.7.0 · {}", i18n.text(MsgKey::HubBadge))),
                 ),
         )
         .child({
             let cb_open = on_action.clone();
             let cb_quick = on_action.clone();
+            let cb_lang = on_action.clone();
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
+                .child(
+                    div()
+                        .id("hub_toggle_locale")
+                        .h(px(30.0))
+                        .px(px(10.0))
+                        .rounded(px(5.0))
+                        .bg(rgb(theme::ACCENT_TINT_BG))
+                        .border_1()
+                        .border_color(rgb(theme::ACCENT_STEEL))
+                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                        .flex()
+                        .items_center()
+                        .font_family(theme::MONO_FONT)
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::ACCENT_STEEL))
+                        .cursor_pointer()
+                        .on_click(move |_, _, _| cb_lang(HubAction::ToggleLocale))
+                        .child(format!("🌐 {}", i18n.active_locale().display_label())),
+                )
                 .child(
                     div()
                         .id("hub_open_existing")
@@ -123,7 +150,7 @@ where
                         .text_color(rgb(theme::TEXT_PRIMARY))
                         .cursor_pointer()
                         .on_click(move |_, _, _| cb_open(HubAction::OpenExistingDialog))
-                        .child("打开已有项目..."),
+                        .child(i18n.text(MsgKey::HubOpenExisting)),
                 )
                 .child(
                     div()
@@ -145,7 +172,7 @@ where
                         .text_color(rgb(theme::TEXT_MUTED))
                         .cursor_pointer()
                         .on_click(move |_, _, _| cb_quick(HubAction::QuickLaunchEmpty))
-                        .child("快速进入空 3D"),
+                        .child(i18n.text(MsgKey::HubQuickEmpty)),
                 )
         });
 
@@ -174,13 +201,13 @@ where
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme::TEXT_PRIMARY))
-                        .child("暂无最近项目"),
+                        .child(i18n.text(MsgKey::HubNoRecentTitle)),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("在右侧新建项目（默认选中「空 3D 场景」，不含演示方块），或点击右上角打开已有项目目录。"),
+                        .child(i18n.text(MsgKey::HubNoRecentDesc)),
                 ),
         );
     } else {
@@ -299,14 +326,17 @@ where
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("最近项目"),
+                        .child(i18n.text(MsgKey::HubRecentTitle)),
                 )
                 .child(
                     div()
                         .font_family(theme::MONO_FONT)
                         .text_size(px(10.0))
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child(format!("{} 个已保存", state.recent.entries.len())),
+                        .child(i18n.format(
+                            MsgKey::HubSavedCount,
+                            &[("count", &state.recent.entries.len().to_string())],
+                        )),
                 ),
         )
         .child(recent_list);
@@ -315,6 +345,23 @@ where
     for tpl in ProjectTemplate::ALL {
         let selected = state.selected_template == tpl;
         let cb = on_action.clone();
+        let (title_k, badge_k, desc_k) = match tpl {
+            ProjectTemplate::Empty3D => (
+                MsgKey::TplEmptyTitle,
+                MsgKey::TplEmptyBadge,
+                MsgKey::TplEmptyDesc,
+            ),
+            ProjectTemplate::StarterDemo => (
+                MsgKey::TplStarterTitle,
+                MsgKey::TplStarterBadge,
+                MsgKey::TplStarterDesc,
+            ),
+            ProjectTemplate::PhysicsPlayground => (
+                MsgKey::TplPhysicsTitle,
+                MsgKey::TplPhysicsBadge,
+                MsgKey::TplPhysicsDesc,
+            ),
+        };
         template_row = template_row.child(
             div()
                 .id(SharedString::from(format!("hub_tpl_{}", tpl.id())))
@@ -350,7 +397,7 @@ where
                                 .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme::TEXT_PRIMARY))
-                                .child(tpl.title()),
+                                .child(i18n.text(title_k)),
                         )
                         .child(
                             div()
@@ -371,7 +418,7 @@ where
                                     theme::TEXT_MUTED
                                 }))
                                 .whitespace_nowrap()
-                                .child(tpl.badge()),
+                                .child(i18n.text(badge_k)),
                         ),
                 )
                 .child(
@@ -379,7 +426,7 @@ where
                         .text_size(px(11.0))
                         .line_height(px(16.0))
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child(tpl.description()),
+                        .child(i18n.text(desc_k)),
                 ),
         );
     }
@@ -428,13 +475,13 @@ where
                         .text_size(px(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_PRIMARY))
-                        .child("新建项目"),
+                        .child(i18n.text(MsgKey::HubCreateTitle)),
                 )
                 .child(
                     div()
                         .text_size(px(12.0))
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("选择一个场景模板。默认「空 3D 场景」仅包含光照天空、方向光与 y=0 参考地网。"),
+                        .child(i18n.text(MsgKey::HubCreateSubtitle)),
                 ),
         )
         .child(template_row)
@@ -463,7 +510,7 @@ where
                                         .text_size(px(11.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(theme::TEXT_MUTED))
-                                        .child("项目名称（直接键盘输入即可修改）"),
+                                        .child(i18n.text(MsgKey::HubProjectNameLabel)),
                                 )
                                 .child(
                                     div()
@@ -512,7 +559,7 @@ where
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme::TEXT_MUTED))
-                                .child("保存位置"),
+                                .child(i18n.text(MsgKey::HubLocationLabel)),
                         )
                         .child({
                             let cb_browse = on_action.clone();
@@ -556,7 +603,7 @@ where
                                         .text_color(rgb(theme::TEXT_PRIMARY))
                                         .cursor_pointer()
                                         .on_click(move |_, _, _| cb_browse(HubAction::BrowseLocation))
-                                        .child("浏览..."),
+                                        .child(i18n.text(MsgKey::HubBrowse)),
                                 )
                         }),
                 ),
@@ -577,7 +624,7 @@ where
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child("项目清单预览 · project.ron"),
+                        .child(i18n.text(MsgKey::HubManifestPreview)),
                 )
                 .child(
                     div()
@@ -621,7 +668,7 @@ where
                         .font_family(theme::MONO_FONT)
                         .text_size(px(10.0))
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child("纯 Rust 原生 · DX12 零拷贝视口"),
+                        .child(i18n.text(MsgKey::HubFooterTag)),
                 )
                 .child(
                     div()
@@ -638,7 +685,7 @@ where
                         .text_color(rgb(0xFFFFFF))
                         .cursor_pointer()
                         .on_click(move |_, _, _| cb_create(HubAction::CreateProject))
-                        .child("创建项目 →"),
+                        .child(i18n.text(MsgKey::HubCreateBtn)),
                 )
         });
 

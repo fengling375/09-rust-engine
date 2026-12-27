@@ -1,10 +1,13 @@
 mod animation;
 mod asset_watcher;
+mod cli;
 mod dxgi_ring;
 mod gltf_loader;
 mod hdr_loader;
 mod ipc_server;
 mod ktx2_loader;
+mod mcp_bridge;
+mod mcp_core;
 mod picking;
 mod profiler;
 mod scene_bridge;
@@ -2880,6 +2883,38 @@ fn parse_size(raw: &str) -> Option<(u32, u32)> {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if matches!(args.get(1).map(String::as_str), Some("cli") | Some("mcp")) {
+        let slice = if args[1] == "cli" {
+            &args[2..]
+        } else {
+            &args[1..]
+        };
+        let wants_json = slice.iter().any(|a| a == "--json");
+        match cli::parse_cli_args(slice) {
+            Ok(inv) => match inv.command {
+                cli::CliCommand::McpServe {
+                    project_root,
+                    pipe_name,
+                } => {
+                    if let Err(e) = mcp_bridge::run_mcp_stdio_server(project_root, pipe_name) {
+                        eprintln!("[engine_host mcp] error: {e}");
+                        std::process::exit(cli::CliExitCode::RuntimeError as i32);
+                    }
+                    return;
+                }
+                _ => {
+                    let res = cli::execute_standalone_command(&inv);
+                    println!("{}", cli::format_cli_result(&res, inv.flags.json));
+                    std::process::exit(res.exit_code as i32);
+                }
+            },
+            Err(err_res) => {
+                println!("{}", cli::format_cli_result(&err_res, wants_json));
+                std::process::exit(err_res.exit_code as i32);
+            }
+        }
+    }
+
     let script_mode = args.iter().any(|a| a == "--script");
     let enable_render = args.iter().any(|a| a == "--render");
     let enable_physics = args.iter().any(|a| a == "--physics");

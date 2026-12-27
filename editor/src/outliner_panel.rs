@@ -8,6 +8,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px, rgb,
 };
 
+use crate::i18n::{I18nCatalog, MsgKey};
 use crate::ipc_client::IpcSnapshot;
 use crate::theme;
 
@@ -49,6 +50,7 @@ fn hierarchy_depth(entities: &[engine_ipc::EntitySummary], start_parent: Option<
 pub fn render_outliner_panel(
     snap: &IpcSnapshot,
     filter_cell: &Rc<Cell<OutlinerFilter>>,
+    i18n: &I18nCatalog,
     tx: &Sender<EditorRequest>,
 ) -> AnyElement {
     let active_filter = filter_cell.get();
@@ -58,7 +60,7 @@ pub fn render_outliner_panel(
         snap.telemetry.entity_count
     };
 
-    let tab = |id: &'static str, label: &'static str, target: OutlinerFilter| {
+    let tab = |id: &'static str, label: String, target: OutlinerFilter| {
         let is_active = active_filter == target;
         let fc = Rc::clone(filter_cell);
         div()
@@ -234,7 +236,7 @@ pub fn render_outliner_panel(
                 .py(px(8.0))
                 .text_size(px(11.0))
                 .text_color(rgb(theme::TEXT_DIM))
-                .child("当前场景暂无实体，可从左侧「放置对象」添加"),
+                .child(i18n.text(MsgKey::OutlinerEmpty)),
         );
     }
 
@@ -264,7 +266,7 @@ pub fn render_outliner_panel(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_MUTED))
                         .whitespace_nowrap()
-                        .child("世界大纲"),
+                        .child(i18n.text(MsgKey::OutlinerTitle)),
                 )
                 .child(
                     div()
@@ -294,7 +296,7 @@ pub fn render_outliner_panel(
                                         });
                                     }
                                 })
-                                .child("复制")
+                                .child(i18n.text(MsgKey::OutlinerDup))
                         })
                         .child({
                             let tx_del = tx.clone();
@@ -319,7 +321,7 @@ pub fn render_outliner_panel(
                                         });
                                     }
                                 })
-                                .child("删除")
+                                .child(i18n.text(MsgKey::OutlinerDel))
                         })
                         .child(
                             div()
@@ -333,7 +335,10 @@ pub fn render_outliner_panel(
                         .text_size(px(9.0))
                         .text_color(rgb(theme::TEXT_MUTED))
                                 .whitespace_nowrap()
-                                .child(format!("场景 ({total})")),
+                                .child(i18n.format(
+                                    MsgKey::OutlinerSceneCount,
+                                    &[("count", &total.to_string())],
+                                )),
                         ),
                 ),
         )
@@ -346,9 +351,9 @@ pub fn render_outliner_panel(
                 .gap(px(4.0))
                 .border_b_1()
                 .border_color(rgb(theme::BORDER_HAIRLINE))
-                .child(tab("out_tab_all", "全部", OutlinerFilter::All))
-                .child(tab("out_tab_scene", "场景", OutlinerFilter::Scene))
-                .child(tab("out_tab_sim", "仿真", OutlinerFilter::Sim)),
+                .child(tab("out_tab_all", i18n.text(MsgKey::TabAll), OutlinerFilter::All))
+                .child(tab("out_tab_scene", i18n.text(MsgKey::TabScene), OutlinerFilter::Scene))
+                .child(tab("out_tab_sim", i18n.text(MsgKey::TabSim), OutlinerFilter::Sim)),
         )
         .child(rows_col)
         .child(
@@ -364,7 +369,7 @@ pub fn render_outliner_panel(
                 .text_color(rgb(theme::TEXT_DIM))
                 .whitespace_nowrap()
                 .overflow_hidden()
-                .child(format!("+{bg_sim_count} 个后台仿真实体")),
+                .child(format!("+{bg_sim_count} {}", i18n.text(MsgKey::OutlinerBgSim))),
         )
         .into_any_element()
 }

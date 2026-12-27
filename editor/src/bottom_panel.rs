@@ -11,6 +11,7 @@ use gpui::{
 use std::path::Path;
 
 use crate::assets_panel::{AssetKind, scan_project_assets};
+use crate::i18n::{I18nCatalog, MsgKey};
 use crate::ipc_client::IpcSnapshot;
 use crate::theme;
 
@@ -31,13 +32,14 @@ pub fn render_bottom_area(
     frames_drawn: u64,
     resize_events: u64,
     local_clicks: u64,
+    i18n: &I18nCatalog,
     tx: &Sender<EditorRequest>,
 ) -> AnyElement {
     let active_tab = tab_cell.get();
     let t = &snap.telemetry;
     let frame = snap.last_frame.as_ref();
 
-    let tab_btn = |id: &'static str, label: &'static str, target: BottomTab| {
+    let tab_btn = |id: &'static str, label: String, target: BottomTab| {
         let is_active = active_tab == target;
         let tc = Rc::clone(tab_cell);
         div()
@@ -92,7 +94,7 @@ pub fn render_bottom_area(
                         .text_size(px(11.0))
                         .line_height(px(16.0))
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child("[输出日志] 正在等待 engine_host 日志…"),
+                        .child(i18n.text(MsgKey::ConsoleWaiting)),
                 );
             } else {
                 for line in snap.scene.recent_logs.iter().rev() {
@@ -388,9 +390,9 @@ pub fn render_bottom_area(
                                             );
                                         })
                                         .child(if watch_on {
-                                            "自动监听: 开"
+                                            i18n.text(MsgKey::WatchOn)
                                         } else {
-                                            "自动监听: 关"
+                                            i18n.text(MsgKey::WatchOff)
                                         }),
                                 )
                                 .child(
@@ -399,8 +401,10 @@ pub fn render_bottom_area(
                                         .text_size(px(10.0))
                                         .text_color(rgb(theme::TEXT_MUTED))
                                         .child(format!(
-                                            "监听 {} 项 · 自动重载 {} 次",
-                                            t.watched_asset_count, t.asset_reloads
+                                            "{}: {} / {}",
+                                            i18n.text(MsgKey::WatchSummary),
+                                            t.watched_asset_count,
+                                            t.asset_reloads
                                         )),
                                 ),
                         )
@@ -416,9 +420,13 @@ pub fn render_bottom_area(
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .child(if t.last_asset_reload_error.is_empty() {
-                                    "热重载状态正常".to_string()
+                                    i18n.text(MsgKey::WatchHealthy)
                                 } else {
-                                    format!("错误: {}", t.last_asset_reload_error)
+                                    format!(
+                                        "{}: {}",
+                                        i18n.text(MsgKey::WatchError),
+                                        t.last_asset_reload_error
+                                    )
                                 }),
                         ),
                 );
@@ -429,7 +437,7 @@ pub fn render_bottom_area(
                         .font_family(theme::MONO_FONT)
                         .text_size(px(11.0))
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child("[内容浏览器] 在 assets/ 或 scenes/ 下未找到 .glb / .ktx2 / .hdr / .ron 资产"),
+                        .child(i18n.text(MsgKey::AssetsEmpty)),
                 );
             } else {
                 for (idx, asset) in assets.into_iter().enumerate() {
@@ -516,7 +524,7 @@ pub fn render_bottom_area(
                                                     },
                                                 );
                                             })
-                                            .child("重载"),
+                                            .child(i18n.text(MsgKey::BtnReload)),
                                     )
                                     .child(
                                         div()
@@ -536,7 +544,7 @@ pub fn render_bottom_area(
                                             .on_click(move |_, _, _| {
                                                 let _ = tx_a.send(req.clone());
                                             })
-                                            .child("加载"),
+                                            .child(i18n.text(MsgKey::BtnLoad)),
                                     ),
                             ),
                     );
@@ -548,12 +556,12 @@ pub fn render_bottom_area(
 
     let (conn_label, conn_color) = if snap.connected {
         if ms_since_update > 400 {
-            ("已暂停?", theme::STATUS_WARN)
+            (i18n.text(MsgKey::StatusPaused), theme::STATUS_WARN)
         } else {
-            ("已连接", theme::STATUS_OK)
+            (i18n.text(MsgKey::StatusConnected), theme::STATUS_OK)
         }
     } else {
-        ("重连中", theme::STATUS_ERR)
+        (i18n.text(MsgKey::StatusReconnecting), theme::STATUS_ERR)
     };
     let pid_text = frame
         .map(|f| format!("PID {}", f.pid))
@@ -581,10 +589,10 @@ pub fn render_bottom_area(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .child(tab_btn("bot_tab_assets", "内容浏览器", BottomTab::Assets))
-                .child(tab_btn("bot_tab_console", "输出日志", BottomTab::Console))
-                .child(tab_btn("bot_tab_profiler", "性能分析", BottomTab::Profiler))
-                .child(tab_btn("bot_tab_plugins", "插件管理", BottomTab::Plugins)),
+                .child(tab_btn("bot_tab_assets", i18n.text(MsgKey::TabAssets), BottomTab::Assets))
+                .child(tab_btn("bot_tab_console", i18n.text(MsgKey::TabConsole), BottomTab::Console))
+                .child(tab_btn("bot_tab_profiler", i18n.text(MsgKey::TabProfiler), BottomTab::Profiler))
+                .child(tab_btn("bot_tab_plugins", i18n.text(MsgKey::TabPlugins), BottomTab::Plugins)),
         )
         .child(tab_content);
 
@@ -626,14 +634,17 @@ pub fn render_bottom_area(
                 .child(
                     div()
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child(format!("{} 实体", t.entity_count)),
+                        .child(i18n.format(
+                            MsgKey::StatusEntities,
+                            &[("count", &t.entity_count.to_string())],
+                        )),
                 )
                 .child(
                     div()
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child(format!(
-                            "{vram_mb} MB 显存 (创建={})",
-                            t.vram_creation_count
+                        .child(i18n.format(
+                            MsgKey::StatusVram,
+                            &[("vram", &format!("{vram_mb} MB (creates={})", t.vram_creation_count))],
                         )),
                 )
                 .child(
@@ -646,7 +657,10 @@ pub fn render_bottom_area(
             div()
                 .text_color(rgb(theme::TEXT_DIM))
                 .whitespace_nowrap()
-                .child("09-rust-engine v0.7.0 • GPUI 0.3.0 • DX12 零拷贝"),
+                .child(format!(
+                    "{} v0.7.0 • GPUI 0.3.0 • DX12",
+                    i18n.text(MsgKey::StatusFooterTag)
+                )),
         );
 
     div()

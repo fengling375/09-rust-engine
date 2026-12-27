@@ -36,6 +36,7 @@ impl ProjectTemplate {
         }
     }
 
+    #[allow(dead_code)]
     pub fn badge(self) -> &'static str {
         match self {
             Self::Empty3D => "0 演示方块",
@@ -44,6 +45,7 @@ impl ProjectTemplate {
         }
     }
 
+    #[allow(dead_code)]
     pub fn description(self) -> &'static str {
         match self {
             Self::Empty3D => {
