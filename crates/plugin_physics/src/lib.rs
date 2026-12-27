@@ -13,7 +13,76 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use engine_sdk::*;
+use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
+
+struct PhysicsEventCollector {
+    events: Mutex<Vec<PhysicsCollisionEvent>>,
+}
+
+impl PhysicsEventCollector {
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn drain(&self) -> Vec<PhysicsCollisionEvent> {
+        let mut g = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *g)
+    }
+}
+
+impl EventHandler for PhysicsEventCollector {
+    fn handle_collision_event(
+        &self,
+        _bodies: &RigidBodySet,
+        colliders: &ColliderSet,
+        event: CollisionEvent,
+        contact_pair: Option<&ContactPair>,
+    ) {
+        let (h1, h2, started, is_sensor) = match event {
+            CollisionEvent::Started(a, b, flags) => {
+                (a, b, true, flags.contains(CollisionEventFlags::SENSOR))
+            }
+            CollisionEvent::Stopped(a, b, flags) => {
+                (a, b, false, flags.contains(CollisionEventFlags::SENSOR))
+            }
+        };
+        let entity_a = colliders.get(h1).map(|c| c.user_data as u64).unwrap_or(0);
+        let entity_b = colliders.get(h2).map(|c| c.user_data as u64).unwrap_or(0);
+        let kind = match (started, is_sensor) {
+            (true, false) => 0,
+            (false, false) => 1,
+            (true, true) => 2,
+            (false, true) => 3,
+        };
+        let contact_normal = contact_pair
+            .and_then(|cp| cp.manifolds().first())
+            .map(|m| [m.local_n1.x, m.local_n1.y, m.local_n1.z])
+            .unwrap_or([0.0, 1.0, 0.0]);
+        if let Ok(mut g) = self.events.lock() {
+            g.push(PhysicsCollisionEvent {
+                entity_a,
+                entity_b,
+                kind,
+                contact_normal,
+            });
+        }
+    }
+
+    fn handle_contact_force_event(
+        &self,
+        _dt: Real,
+        _bodies: &RigidBodySet,
+        _colliders: &ColliderSet,
+        _contact_pair: &ContactPair,
+        _total_force_magnitude: Real,
+    ) {
+    }
+
+    fn handle_soft_body_tear_event(&self, _soft_bodies: &SoftBodySet, _event: &SoftBodyTearEvent) {}
+}
 
 const FIXED_DT: f32 = 1.0 / 60.0;
 const BOUNCE_COOLDOWN_TICKS: u32 = 4;
@@ -120,6 +189,7 @@ fn build_rapier_collider(spec: &ColliderSpec, user_data: u128) -> Collider {
         .restitution_combine_rule(CoefficientCombineRule::Max)
         .collision_groups(groups)
         .sensor(spec.is_sensor)
+        .active_events(ActiveEvents::COLLISION_EVENTS)
         .user_data(user_data)
         .build()
 }
@@ -191,6 +261,7 @@ impl RapierWorldState {
             .translation(Vector::new(0.0, floor_y - 0.5, 0.0))
             .restitution(0.9)
             .restitution_combine_rule(CoefficientCombineRule::Max)
+            .active_events(ActiveEvents::COLLISION_EVENTS)
             .user_data(0)
             .build();
         self.ground_handle = Some(self.colliders.insert(ground));
@@ -354,10 +425,15 @@ fn step_rigid_bodies_system(
     )>,
     static_collider_query: Query<
         (Entity, &Transform3D, &Collider3D, Option<&NameLabel>),
-        Without<RigidBody3D>,
+        (Without<RigidBody3D>, Without<CharacterController3D>),
+    >,
+    mut char_query: Query<
+        (&mut Transform3D, &mut CharacterController3D),
+        (Without<RigidBody3D>, Without<Collider3D>),
     >,
     mut metrics: ResMut<PhysicsMetrics>,
     mut raycast_queue: Option<ResMut<PhysicsRaycastQueue>>,
+    mut collision_queue: Option<ResMut<PhysicsCollisionQueue>>,
     mut sound_writer: MessageWriter<PlaySoundMessage>,
 ) {
     let mut guard = PHYSICS_STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -485,12 +561,13 @@ fn step_rigid_bodies_system(
 
     state.remove_stale_entities(&tracked_this_tick);
 
-    // 3. Step Rapier3D physics pipeline.
+    // 3. Step Rapier3D physics pipeline and collect collision/sensor events.
     let params = IntegrationParameters {
         dt: FIXED_DT,
         ..Default::default()
     };
     let gravity = Vector::new(0.0, gravity_y, 0.0);
+    let collector = PhysicsEventCollector::new();
     state.pipeline.step(
         gravity,
         &params,
@@ -504,8 +581,17 @@ fn step_rigid_bodies_system(
         &mut state.soft_bodies,
         &mut state.ccd_solver,
         &(),
-        &(),
+        &collector,
     );
+    let collected = collector.drain();
+    if !collected.is_empty() {
+        metrics.collision_events += collected.len() as u64;
+        if let Some(ref mut cq) = collision_queue {
+            for ev in collected {
+                cq.push_event(ev);
+            }
+        }
+    }
 
     // 4. Write back dynamic transforms & emit bounce audio messages.
     for (entity, mut tf, mut rb, _, _) in dynamic_query.iter_mut() {
@@ -540,6 +626,72 @@ fn step_rigid_bodies_system(
         }
     }
 
+    // 4b. Step Kinematic Character Controllers (capsule sweep + auto-step + slope clamp + wall slide).
+    let mut active_characters = 0u32;
+    {
+        let char_queries = state.broad_phase.as_query_pipeline(
+            state.narrow_phase.query_dispatcher(),
+            &state.bodies,
+            &state.colliders,
+            QueryFilter::default().exclude_sensors(),
+        );
+        for (mut tf, mut cc) in char_query.iter_mut() {
+            if !cc.enabled {
+                continue;
+            }
+            active_characters += 1;
+            let desired = cc.desired_move;
+            cc.desired_move = [0.0; 3];
+            if !desired.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let shape = Capsule::new_y(
+                cc.capsule_half_height.max(0.05),
+                cc.capsule_radius.max(0.05),
+            );
+            let max_slope_rad = cc.max_slope_deg.clamp(1.0, 89.0).to_radians();
+            let controller = KinematicCharacterController {
+                offset: CharacterLength::Absolute(0.02),
+                slide: true,
+                autostep: if cc.step_height > 0.0 {
+                    Some(CharacterAutostep {
+                        max_height: CharacterLength::Absolute(cc.step_height),
+                        min_width: CharacterLength::Absolute(0.15),
+                        include_dynamic_bodies: false,
+                    })
+                } else {
+                    None
+                },
+                max_slope_climb_angle: max_slope_rad,
+                min_slope_slide_angle: max_slope_rad,
+                snap_to_ground: if cc.snap_to_ground_dist > 0.0 {
+                    Some(CharacterLength::Absolute(cc.snap_to_ground_dist))
+                } else {
+                    None
+                },
+                ..KinematicCharacterController::default()
+            };
+            let pose = Pose::from_translation(Vector::new(
+                tf.translation[0],
+                tf.translation[1],
+                tf.translation[2],
+            ));
+            let movement = controller.move_shape(
+                FIXED_DT,
+                &char_queries,
+                &shape,
+                &pose,
+                Vector::new(desired[0], desired[1], desired[2]),
+                |_collision| {},
+            );
+            tf.translation[0] += movement.translation.x;
+            tf.translation[1] += movement.translation.y;
+            tf.translation[2] += movement.translation.z;
+            cc.grounded = movement.grounded;
+            cc.is_sliding_down_slope = movement.is_sliding_down_slope;
+        }
+    }
+
     // 5. Execute queued unified physics raycasts against the updated broad-phase.
     if let Some(ref mut queue) = raycast_queue
         && !queue.pending.is_empty()
@@ -563,6 +715,7 @@ fn step_rigid_bodies_system(
     metrics.steps += 1;
     metrics.active_bodies = active_bodies;
     metrics.active_colliders = state.collider_handles.len() as u32;
+    metrics.active_characters = active_characters;
 }
 
 #[inline(never)]
@@ -792,5 +945,160 @@ mod tests {
 
         on_unload(&mut world);
         assert!(PHYSICS_STATE.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn kinematic_character_climbs_step_and_stops_at_wall() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut world = World::new();
+        world.insert_resource(PhysicsMetrics::default());
+        world.insert_resource(PhysicsRaycastQueue::default());
+        world.insert_resource(PhysicsCollisionQueue::default());
+        world.insert_resource(bevy_ecs::message::Messages::<PlaySoundMessage>::default());
+
+        on_load(&mut world);
+        let mut schedule = Schedule::default();
+        register_systems(&mut schedule);
+
+        // Floor slab at y = [-0.5, 0.0]
+        world.spawn((
+            NameLabel("Floor".into()),
+            Transform3D {
+                translation: [0.0, -0.5, 0.0],
+                ..Default::default()
+            },
+            Collider3D {
+                shape: "box".into(),
+                half_extents: [20.0, 0.5, 20.0],
+                ..Default::default()
+            },
+        ));
+        // Climbable step: height 0.25 (top at y=0.25) extending continuously from x=1.0 to x=5.0
+        world.spawn((
+            NameLabel("LowStep".into()),
+            Transform3D {
+                translation: [3.0, 0.125, 0.0],
+                ..Default::default()
+            },
+            Collider3D {
+                shape: "box".into(),
+                half_extents: [2.0, 0.125, 4.0],
+                ..Default::default()
+            },
+        ));
+        // High wall: height 2.5 at x in [4.0, 5.0]
+        world.spawn((
+            NameLabel("TallWall".into()),
+            Transform3D {
+                translation: [4.5, 1.25, 0.0],
+                ..Default::default()
+            },
+            Collider3D {
+                shape: "box".into(),
+                half_extents: [0.5, 1.25, 4.0],
+                ..Default::default()
+            },
+        ));
+
+        // Character capsule (radius=0.35, half_height=0.55 => bottom at center_y - 0.90)
+        let hero = world
+            .spawn((
+                NameLabel("Hero".into()),
+                Transform3D {
+                    translation: [0.0, 0.95, 0.0],
+                    ..Default::default()
+                },
+                CharacterController3D {
+                    step_height: 0.35,
+                    snap_to_ground_dist: 0.25,
+                    ..Default::default()
+                },
+            ))
+            .id();
+
+        // Populate broad-phase first
+        schedule.run(&mut world);
+
+        // Walk forward +X across the 0.25m step and into the wall
+        for _ in 0..35 {
+            world.get_mut::<CharacterController3D>(hero).unwrap().desired_move = [0.2, -0.15, 0.0];
+            schedule.run(&mut world);
+        }
+        let tf = world.get::<Transform3D>(hero).unwrap();
+        let cc = world.get::<CharacterController3D>(hero).unwrap();
+        assert!(cc.grounded, "character should be grounded on step");
+        assert!(
+            tf.translation[1] > 1.10,
+            "character should have auto-stepped onto y=0.25 platform, center_y={}",
+            tf.translation[1]
+        );
+        assert!(
+            tf.translation[0] > 2.0 && tf.translation[0] < 3.70,
+            "character should climb step and stop before wall at x=4.0, got x={}",
+            tf.translation[0]
+        );
+        assert_eq!(world.resource::<PhysicsMetrics>().active_characters, 1);
+
+        on_unload(&mut world);
+    }
+
+    #[test]
+    fn collision_and_sensor_events_emitted_to_queue() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut world = World::new();
+        world.insert_resource(PhysicsMetrics::default());
+        world.insert_resource(PhysicsRaycastQueue::default());
+        world.insert_resource(PhysicsCollisionQueue::default());
+        world.insert_resource(bevy_ecs::message::Messages::<PlaySoundMessage>::default());
+
+        on_load(&mut world);
+        let mut schedule = Schedule::default();
+        register_systems(&mut schedule);
+
+        // Sensor volume at y = 1.2 along the falling path
+        world.spawn((
+            NameLabel("GateSensor".into()),
+            Transform3D {
+                translation: [0.0, 1.2, 0.0],
+                ..Default::default()
+            },
+            Collider3D {
+                shape: "box".into(),
+                half_extents: [1.0, 0.3, 1.0],
+                is_sensor: true,
+                ..Default::default()
+            },
+        ));
+        // Falling sphere passing through sensor and hitting floor
+        world.spawn((
+            NameLabel("DropBall".into()),
+            Transform3D {
+                translation: [0.0, 2.5, 0.0],
+                ..Default::default()
+            },
+            RigidBody3D {
+                floor_y: 0.0,
+                radius: 0.4,
+                ..Default::default()
+            },
+        ));
+
+        for _ in 0..60 {
+            schedule.run(&mut world);
+        }
+        let cq = world.resource::<PhysicsCollisionQueue>();
+        assert!(
+            cq.total_sensor_events >= 1,
+            "expected sensor enter event, got total={} sensor={}",
+            cq.total_events,
+            cq.total_sensor_events
+        );
+        assert!(
+            cq.total_events > cq.total_sensor_events,
+            "expected solid ground contact event alongside sensor event, got {:?}",
+            cq.events
+        );
+
+        on_unload(&mut world);
     }
 }

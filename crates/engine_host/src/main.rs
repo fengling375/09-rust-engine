@@ -8,6 +8,7 @@ mod ipc_server;
 mod ktx2_loader;
 mod mcp_bridge;
 mod mcp_core;
+mod pak_vfs;
 mod picking;
 mod plugin_registry;
 mod png_capture;
@@ -190,6 +191,7 @@ impl EngineHost {
         world.insert_resource(AudioMetrics::default());
         world.insert_resource(PhysicsMetrics::default());
         world.insert_resource(PhysicsRaycastQueue::default());
+        world.insert_resource(PhysicsCollisionQueue::default());
         world.insert_resource(SpatialAudioTelemetry::default());
         world.insert_resource(SpatialAudioBuffer::default());
         world.insert_resource(PanicTrigger::default());

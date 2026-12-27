@@ -249,6 +249,36 @@ impl Default for Collider3D {
     }
 }
 
+#[derive(Component, bevy_reflect::Reflect, Debug, Clone, Copy, PartialEq)]
+#[reflect(Component, Default)]
+pub struct CharacterController3D {
+    pub capsule_radius: f32,
+    pub capsule_half_height: f32,
+    pub max_slope_deg: f32,
+    pub step_height: f32,
+    pub snap_to_ground_dist: f32,
+    pub desired_move: [f32; 3],
+    pub grounded: bool,
+    pub is_sliding_down_slope: bool,
+    pub enabled: bool,
+}
+
+impl Default for CharacterController3D {
+    fn default() -> Self {
+        Self {
+            capsule_radius: 0.35,
+            capsule_half_height: 0.55,
+            max_slope_deg: 45.0,
+            step_height: 0.35,
+            snap_to_ground_dist: 0.25,
+            desired_move: [0.0; 3],
+            grounded: false,
+            is_sliding_down_slope: false,
+            enabled: true,
+        }
+    }
+}
+
 pub fn register_core_sdk_types(reg: &mut bevy_reflect::TypeRegistry) {
     reg.register::<bool>();
     reg.register::<i32>();
@@ -269,6 +299,7 @@ pub fn register_core_sdk_types(reg: &mut bevy_reflect::TypeRegistry) {
     reg.register::<ParentEntity>();
     reg.register::<RigidBody3D>();
     reg.register::<Collider3D>();
+    reg.register::<CharacterController3D>();
     reg.register::<AudioEmitter3D>();
     reg.register::<SkeletalAnimator>();
 }
@@ -289,6 +320,38 @@ pub struct PhysicsMetrics {
     pub active_bodies: u32,
     pub active_colliders: u32,
     pub raycast_hits: u64,
+    pub collision_events: u64,
+    pub active_characters: u32,
+}
+
+/// Collision event kind: 0 = Started, 1 = Stopped, 2 = SensorEntered, 3 = SensorExited.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhysicsCollisionEvent {
+    pub entity_a: u64,
+    pub entity_b: u64,
+    pub kind: u8,
+    pub contact_normal: [f32; 3],
+}
+
+#[derive(Resource, Default, Debug)]
+pub struct PhysicsCollisionQueue {
+    pub events: Vec<PhysicsCollisionEvent>,
+    pub total_events: u64,
+    pub total_sensor_events: u64,
+}
+
+impl PhysicsCollisionQueue {
+    pub fn push_event(&mut self, ev: PhysicsCollisionEvent) {
+        self.total_events += 1;
+        if ev.kind >= 2 {
+            self.total_sensor_events += 1;
+        }
+        self.events.push(ev);
+        if self.events.len() > 256 {
+            let drain = self.events.len() - 256;
+            self.events.drain(0..drain);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

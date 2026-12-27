@@ -7,6 +7,7 @@ use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use crate::pak_vfs::{PakArchive, cook_directory_to_pak};
 use crate::plugin_registry::PluginRegistry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +64,16 @@ pub enum CliCommand {
         width: u32,
         height: u32,
         ticks: u32,
+    },
+    PakPack {
+        src_dir: PathBuf,
+        out_pak: PathBuf,
+    },
+    PakInspect {
+        pak_path: PathBuf,
+    },
+    PakVerify {
+        pak_path: PathBuf,
     },
     McpServe {
         project_root: PathBuf,
@@ -569,6 +580,85 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliInvocation, CliResult> {
                 },
             })
         }
+        "pak" => {
+            let Some(action) = rest.get(1).map(String::as_str) else {
+                return Err(CliResult::err(
+                    "pak",
+                    CliExitCode::UsageOrValidation,
+                    "expected subcommand: pak <pack|inspect|verify>",
+                ));
+            };
+            match action {
+                "pack" => {
+                    let Some(src_dir) = rest.get(2).map(PathBuf::from) else {
+                        return Err(CliResult::err(
+                            "pak.pack",
+                            CliExitCode::UsageOrValidation,
+                            "usage: pak pack <src_dir> --out <archive.pak>",
+                        ));
+                    };
+                    let mut out_pak = PathBuf::from("dist/assets.pak");
+                    let mut j = 3;
+                    while j < rest.len() {
+                        match rest[j].as_str() {
+                            "--out" => {
+                                let Some(v) = rest.get(j + 1) else {
+                                    return Err(CliResult::err(
+                                        "pak.pack",
+                                        CliExitCode::UsageOrValidation,
+                                        "--out requires a .pak output path",
+                                    ));
+                                };
+                                out_pak = PathBuf::from(v);
+                                j += 2;
+                            }
+                            other => {
+                                return Err(CliResult::err(
+                                    "pak.pack",
+                                    CliExitCode::UsageOrValidation,
+                                    format!("unknown pak pack flag '{other}'"),
+                                ));
+                            }
+                        }
+                    }
+                    Ok(CliInvocation {
+                        flags,
+                        command: CliCommand::PakPack { src_dir, out_pak },
+                    })
+                }
+                "inspect" => {
+                    let Some(pak_path) = rest.get(2).map(PathBuf::from) else {
+                        return Err(CliResult::err(
+                            "pak.inspect",
+                            CliExitCode::UsageOrValidation,
+                            "usage: pak inspect <archive.pak>",
+                        ));
+                    };
+                    Ok(CliInvocation {
+                        flags,
+                        command: CliCommand::PakInspect { pak_path },
+                    })
+                }
+                "verify" => {
+                    let Some(pak_path) = rest.get(2).map(PathBuf::from) else {
+                        return Err(CliResult::err(
+                            "pak.verify",
+                            CliExitCode::UsageOrValidation,
+                            "usage: pak verify <archive.pak>",
+                        ));
+                    };
+                    Ok(CliInvocation {
+                        flags,
+                        command: CliCommand::PakVerify { pak_path },
+                    })
+                }
+                other => Err(CliResult::err(
+                    "pak",
+                    CliExitCode::UsageOrValidation,
+                    format!("unknown pak subcommand '{other}'"),
+                )),
+            }
+        }
         "mcp" => {
             let mut j = 1;
             if rest.get(1).map(String::as_str) == Some("serve") {
@@ -730,14 +820,14 @@ pub fn execute_standalone_command(inv: &CliInvocation) -> CliResult {
     match &inv.command {
         CliCommand::Help => {
             let summary = if is_en {
-                "09-rust-engine CLI: project <new|info> | scene <validate|inspect> | asset check | plugin <list|validate|info> | capture | doctor | mcp serve [--json] [--lang zh-CN|en-US]"
+                "09-rust-engine CLI: project <new|info> | scene <validate|inspect> | asset check | plugin <list|validate|info> | pak <pack|inspect|verify> | capture | doctor | mcp serve [--json] [--lang zh-CN|en-US]"
             } else {
-                "09-rust-engine 原生 CLI：project <new|info> | scene <validate|inspect> | asset check | plugin <list|validate|info> | capture | doctor | mcp serve [--json] [--lang zh-CN|en-US]"
+                "09-rust-engine 原生 CLI：project <new|info> | scene <validate|inspect> | asset check | plugin <list|validate|info> | pak <pack|inspect|verify> | capture | doctor | mcp serve [--json] [--lang zh-CN|en-US]"
             };
             CliResult::ok(
                 "help",
                 summary,
-                "{\"commands\":[\"project new\",\"project info\",\"scene validate\",\"scene inspect\",\"asset check\",\"plugin list\",\"plugin validate\",\"plugin info\",\"capture\",\"doctor\",\"mcp serve\"]}".to_string(),
+                "{\"commands\":[\"project new\",\"project info\",\"scene validate\",\"scene inspect\",\"asset check\",\"plugin list\",\"plugin validate\",\"plugin info\",\"pak pack\",\"pak inspect\",\"pak verify\",\"capture\",\"doctor\",\"mcp serve\"]}".to_string(),
             )
         }
         CliCommand::ProjectNew {
@@ -1046,6 +1136,95 @@ pub fn execute_standalone_command(inv: &CliInvocation) -> CliResult {
                 data,
             )
         }
+        CliCommand::PakPack { src_dir, out_pak } => match cook_directory_to_pak(src_dir, out_pak) {
+            Ok(sum) => {
+                let data = format!(
+                    "{{\"archive\":\"{}\",\"entry_count\":{},\"payload_bytes\":{},\"total_bytes\":{}}}",
+                    json_escape(&sum.archive_path.display().to_string()),
+                    sum.entry_count,
+                    sum.payload_bytes,
+                    sum.total_bytes
+                );
+                CliResult::ok(
+                    "pak.pack",
+                    format!(
+                        "packed {} file(s) ({} B) -> {}",
+                        sum.entry_count,
+                        sum.total_bytes,
+                        sum.archive_path.display()
+                    ),
+                    data,
+                )
+            }
+            Err(e) => CliResult::err("pak.pack", CliExitCode::IoError, e.to_string()),
+        },
+        CliCommand::PakInspect { pak_path } => match PakArchive::open(pak_path) {
+            Ok(arc) => {
+                let entries_json = arc
+                    .entries()
+                    .iter()
+                    .map(|e| {
+                        format!(
+                            "{{\"path\":\"{}\",\"size\":{},\"hash\":\"{:#018x}\"}}",
+                            json_escape(&e.virtual_path),
+                            e.size,
+                            e.content_hash
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let data = format!(
+                    "{{\"archive\":\"{}\",\"entry_count\":{},\"total_bytes\":{},\"entries\":[{entries_json}]}}",
+                    json_escape(&pak_path.display().to_string()),
+                    arc.len(),
+                    arc.file_len()
+                );
+                CliResult::ok(
+                    "pak.inspect",
+                    format!("{} entry(ies), {} B", arc.len(), arc.file_len()),
+                    data,
+                )
+            }
+            Err(e) => CliResult::err("pak.inspect", CliExitCode::IoError, e.to_string()),
+        },
+        CliCommand::PakVerify { pak_path } => match PakArchive::open(pak_path) {
+            Ok(arc) => {
+                let rep = arc.verify_all();
+                let corrupt_json = rep
+                    .corrupt_entries
+                    .iter()
+                    .map(|s| format!("\"{}\"", json_escape(s)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let data = format!(
+                    "{{\"valid\":{},\"entry_count\":{},\"verified_bytes\":{},\"corrupt_count\":{},\"corrupt\":[{corrupt_json}]}}",
+                    rep.corrupt_entries.is_empty(),
+                    rep.entry_count,
+                    rep.verified_bytes,
+                    rep.corrupt_entries.len()
+                );
+                if rep.corrupt_entries.is_empty() {
+                    CliResult::ok(
+                        "pak.verify",
+                        format!(
+                            "verified {} entry(ies) ({} B) — 0 corrupt",
+                            rep.entry_count, rep.verified_bytes
+                        ),
+                        data,
+                    )
+                } else {
+                    CliResult {
+                        exit_code: CliExitCode::UsageOrValidation,
+                        command_name: "pak.verify",
+                        ok: false,
+                        summary: format!("{} corrupt entry(ies) detected", rep.corrupt_entries.len()),
+                        data_json: data,
+                        error: Some(format!("{} corrupt entry(ies)", rep.corrupt_entries.len())),
+                    }
+                }
+            }
+            Err(e) => CliResult::err("pak.verify", CliExitCode::UsageOrValidation, e.to_string()),
+        },
         CliCommand::Capture { .. } => CliResult::err(
             "capture",
             CliExitCode::RuntimeError,
